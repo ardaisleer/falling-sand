@@ -1,10 +1,10 @@
 :root {
-  --page: #17181b;
-  --control: #24262a;
-  --control-hover: #2e3035;
-  --line: #34363c;
-  --text: #e4e4e1;
-  --text-dim: #a0a2a8;
+  --page: #07080d;
+  --control: #141824;
+  --control-hover: #1e2433;
+  --line: #2b3245;
+  --text: #e6e9f2;
+  --text-dim: #969db1;
 }
 
 * {
@@ -16,13 +16,13 @@ body {
   height: 100vh;
   height: 100dvh; /* Excludes the browser bars on phones. */
   padding:
-    max(16px, env(safe-area-inset-top))
-    max(16px, env(safe-area-inset-right))
-    max(16px, env(safe-area-inset-bottom))
-    max(16px, env(safe-area-inset-left));
+    max(12px, env(safe-area-inset-top))
+    max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom))
+    max(12px, env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   background: var(--page);
   color: var(--text);
   font: 14px/1 system-ui, sans-serif;
@@ -31,7 +31,7 @@ body {
   -webkit-user-select: none;
 }
 
-/* The stage takes all free space; the canvas is the largest 4:3 box inside it. */
+/* The stage takes all free space; the screen is the largest box that fits. */
 .stage {
   flex: 1;
   min-height: 0;
@@ -40,15 +40,29 @@ body {
   place-items: center;
 }
 
+.screen {
+  position: relative;
+}
+
+/* main.js sets --ratio to the width of the grid divided by its height. */
 canvas {
   display: block;
-  width: min(100cqw, 100cqh * 4 / 3);
-  aspect-ratio: 4 / 3;
-  border-radius: 4px;
-  image-rendering: pixelated;
+  width: min(100cqw, 100cqh * var(--ratio, 1.7778));
+  aspect-ratio: var(--ratio, 1.7778);
+  border-radius: 8px;
   cursor: crosshair;
   touch-action: none; /* Dragging draws instead of scrolling. */
   -webkit-touch-callout: none;
+}
+
+.fps {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 
 .toolbar {
