@@ -14,8 +14,8 @@ Double-click `index.html`.
 | Click or touch and drag | Draw with the selected material. Hold still to keep pouring. |
 | Sand, Water | Pour loose particles. They never replace anything heavier, so walls stay intact. |
 | Wall, Eraser | Draw a solid shape that replaces whatever is there. |
-| Colored circles | Choose the palette for new sand: Aurora, Sunset, Ocean, Candy or Classic Sand. Sand that is already there keeps its colors. |
-| Brush | Set the brush size, from 1 to 60 cells. The outline at the cursor shows it. |
+| Colored circles | Choose the palette for new sand. Neon Mix moves slowly through all neon colors. There are also Neon Green, Hot Pink, Electric Yellow, Neon Orange, Ultraviolet, Aurora, Sunset, Candy and Classic Sand. Sand that is already there keeps its colors. |
+| Brush | Set the brush size, from 1 to 60. The outline at the cursor shows it. |
 | Auto | Let a few streams pour by themselves. When the sand gets close to the top, it drains through the floor and starts again. |
 | Pause / Resume | Stop and restart the simulation. You can still draw while it is paused. |
 | Clear | Empty the screen. |
@@ -27,9 +27,15 @@ the screen or press a key to bring it back.
 
 ## How it works
 
-The world is a grid of about 130,000 cells. It is created once, in the shape of
-the screen (480x270 on a 16:9 screen), and never changes after that. Each cell
-holds one material, and all cell data is stored in typed arrays.
+The world is a grid of up to 518,400 cells. It is created once, in the shape of
+the screen, and never changes after that. Each cell covers 2x2 screen pixels, so
+a 1920x1080 screen gets a grid of 960x540 cells. Larger screens use 3x3 pixels or
+more, because the number of cells is limited by `MAX_CELLS`. Each cell holds one
+material, and all cell data is stored in typed arrays.
+
+Speeds, the brush size and the amount that is poured are given in units instead of
+cells. A screen always holds 480x270 units, or the same area in another shape, so
+the simulation looks the same on every grid.
 
 Resizing the window only scales the picture. It keeps its proportions and stays
 centered, and the space around it is filled with the same background. In
@@ -54,7 +60,9 @@ refreshes. In `step()`:
    sinks through water. Each particle takes one turn per step.
 
 The grid is divided into chunks of 16x16 cells. Chunks where nothing happens are
-skipped until something moves in or next to them.
+skipped until something moves in or next to them. In the other chunks, particles
+that are enclosed on all sides are skipped too. If a step takes too long, the
+simulation runs in slow motion instead of dropping frames.
 
 ### Color and light
 
@@ -62,14 +70,19 @@ skipped until something moves in or next to them.
   keeps the color it was poured with, which creates the layers.
 - Each grain has a heat value. It is high while the grain falls and fades after it
   settles, so grains shine first and then cool down to a soft, permanent glow.
-- `renderGrid()` colors every cell and collects the light of all grains in a much
-  smaller image. `updateLight()` blurs that light and `combineImage()` adds it on
-  top. Light follows its sources with a short delay, so it never flickers.
-- Water and air receive all of the light, but grains only a part of it. This keeps
-  the color bands of big piles clear. `RESTING_GLOW` sets the strength of the glow
-  of settled sand.
-- Liquid cells are blurred into one soft shape. Ripples move its surface up and
-  down when something falls in. They only change the picture, not the physics.
+- The picture has two layers: the glow with the dark background, and the grid on top.
+- **Grid:** `renderGrid()` draws one pixel per cell, but only in chunks that have
+  changed. The result is scaled up without smoothing, so every grain has crisp
+  edges. Empty cells are transparent.
+- **Glow:** the light of all grains is collected in a much smaller image.
+  `updateLight()` blurs it, and it is drawn behind the grid. The grains themselves
+  are never blurred. Light follows its sources with a short delay, so it never
+  flickers. `RESTING_GLOW` sets the strength of the glow of settled sand.
+- **Liquids** give off no light. They are slightly transparent, so the glow of sand
+  under water shines through. Small gaps between their particles are closed, and a
+  thin bright line marks a calm surface. Ripples move the surface up and down when
+  something falls in. They only change the picture, not the physics.
+- Blue is reserved for water. No sand palette uses it.
 
 ## Add a material
 
@@ -79,19 +92,19 @@ example, oil that floats on water, and snow:
 
 ```js
 { name: "Oil", colors: [[214, 160, 84], [84, 48, 28]], density: 0.5, liquid: true, spray: 1.6, spread: 6, update: updateLiquid },
-{ name: "Snow", colors: [[200, 214, 236], [240, 246, 255]], density: 0.8, glow: true, spray: 0.7, update: updatePowder },
+{ name: "Snow", colors: [[222, 222, 226], [250, 250, 252]], density: 0.8, glow: true, spray: 0.7, update: updatePowder },
 ```
 
 | Property | Meaning |
 | --- | --- |
 | `name` | Button label. |
-| `colors` | Two `[red, green, blue]` colors. Grains and solids get a random blend that stays with each particle. Liquids go from the first color at the surface to the second one deep down. Leave it out to use the selected palette. |
+| `colors` | Two `[red, green, blue]` colors. Grains and solids get a random blend that stays with each particle. Liquids use the first color for the thin surface line and the second one for the body. Leave it out to use the selected palette. |
 | `density` | Particles push aside anything less dense. Empty space is 0, water 1, sand 2. |
 | `glow` | `true` makes particles shine while they fall and keep a soft glow after they settle. |
-| `liquid` | `true` draws the material as one soft, continuous body. |
+| `liquid` | `true` draws the material as one continuous, slightly transparent body. |
 | `spray` | How much the brush pours. Leave it out to draw a solid shape. |
 | `splash` | Optional. Chance (0 to 1) that a particle bounces after a hard landing. |
-| `spread` | Liquids only. How many cells they can flow sideways per step. |
+| `spread` | Liquids only. How far they can flow sideways per step, in units. |
 | `update` | `updatePowder`, `updateLiquid` or your own function. Leave it out for materials that never move. |
 
 For new behavior, write a function that takes `(x, y, material)`. Check target
@@ -101,7 +114,8 @@ but should be updated again in the next step, call `wake(x, y)`.
 ## Add a palette
 
 Add an entry with a name and at least two colors to the `PALETTES` list in
-`main.js`. Its button appears automatically.
+`main.js`. Its button appears automatically. The brightness varies slightly from
+grain to grain by itself, so even a palette with very similar colors shows layers.
 
 ## Files
 

@@ -28,6 +28,7 @@ canvas {
   display: block;
   width: 100%;
   height: 100%;
+  image-rendering: pixelated;
   cursor: crosshair;
   touch-action: none; /* Dragging draws instead of scrolling. */
   -webkit-touch-callout: none;
@@ -55,7 +56,7 @@ canvas {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 6px 22px;
+  gap: 6px 18px;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--panel);
@@ -140,19 +141,19 @@ button[hidden] {
 }
 
 .palette button {
-  width: 36px;
+  width: 30px;
   padding: 0;
 }
 
 .palette .swatch {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
 }
 
 /* Wide enough for the longest name, so the toolbar keeps its size. */
 .palette-name {
-  width: 84px;
+  width: 96px;
   color: var(--text-dim);
 }
 
@@ -164,7 +165,7 @@ button[hidden] {
 }
 
 .brush input {
-  width: 110px;
+  width: 100px;
   height: 40px;
   margin: 0;
   accent-color: var(--text);
@@ -205,10 +206,28 @@ button[hidden] {
     display: none;
   }
 
-  /* Its own row, so the slider and the buttons below fit next to each other. */
-  .palette {
+  /* Narrow buttons leave more room for the slider. */
+  .brush + .group button {
+    padding: 0 7px;
+  }
+
+  .brush + .group .pause {
+    width: 66px;
+  }
+
+  /* Its own row, shared evenly by all palettes. There is no room for the name. */
+  .palette,
+  #palettes {
     width: 100%;
-    justify-content: center;
+  }
+
+  .palette button {
+    flex: 1;
+    width: auto;
+  }
+
+  .palette-name {
+    display: none;
   }
 }
 
@@ -216,6 +235,11 @@ button[hidden] {
   .toolbar {
     padding: 2px 10px;
     gap: 0 14px;
+  }
+
+  .palette-name,
+  .brush-label {
+    display: none;
   }
 
   button,
