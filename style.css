@@ -1,0 +1,165 @@
+:root {
+  --page: #17181b;
+  --control: #24262a;
+  --control-hover: #2e3035;
+  --line: #34363c;
+  --text: #e4e4e1;
+  --text-dim: #a0a2a8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  height: 100vh;
+  height: 100dvh; /* Excludes the browser bars on phones. */
+  padding:
+    max(16px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--page);
+  color: var(--text);
+  font: 14px/1 system-ui, sans-serif;
+  overscroll-behavior: none; /* No pull-to-refresh while drawing. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* The stage takes all free space; the canvas is the largest 4:3 box inside it. */
+.stage {
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+  display: grid;
+  place-items: center;
+}
+
+canvas {
+  display: block;
+  width: min(100cqw, 100cqh * 4 / 3);
+  aspect-ratio: 4 / 3;
+  border-radius: 4px;
+  image-rendering: pixelated;
+  cursor: crosshair;
+  touch-action: none; /* Dragging draws instead of scrolling. */
+  -webkit-touch-callout: none;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px 28px;
+}
+
+.group {
+  display: flex;
+  gap: 6px;
+}
+
+button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--control);
+  color: var(--text-dim);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation; /* No double-tap zoom. */
+}
+
+button:hover {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+button[aria-pressed="true"] {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+/* Fixed width, so switching between "Pause" and "Resume" moves nothing. */
+.pause {
+  width: 84px;
+}
+
+.brush {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-dim);
+}
+
+.brush input {
+  width: 130px;
+  height: 40px;
+  margin: 0;
+  accent-color: var(--text);
+  cursor: pointer;
+}
+
+.brush output {
+  width: 2ch;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 480px) {
+  .toolbar {
+    gap: 10px 16px;
+  }
+
+  #materials {
+    width: 100%;
+  }
+
+  #materials button {
+    flex: 1;
+    padding: 0 6px;
+  }
+
+  .brush {
+    flex: 1;
+  }
+
+  .brush input {
+    flex: 1;
+    width: 0;
+    min-width: 0;
+  }
+}
+
+/* Phones in landscape: keep the toolbar on one row to leave room for the canvas. */
+@media (max-height: 480px) {
+  .toolbar {
+    gap: 8px 14px;
+  }
+
+  .brush input {
+    width: 100px;
+  }
+}
