@@ -9,7 +9,9 @@
 //   colors   Two colors to blend between, as [red, green, blue].
 //            Grains and solids: each particle gets its own random blend.
 //            Liquids: the first is the surface, the second is deep down.
+//            Leave out to use the selected palette instead.
 //   density  Particles push aside anything less dense than themselves.
+//   glow     true makes particles shine while they fall and cool down later.
 //   liquid   true draws the material as one soft, continuous body.
 //   spray    Brush output. Leave out to draw a solid shape instead.
 //   splash   Chance (0 to 1) that a particle bounces after a hard landing.
@@ -18,55 +20,154 @@
 const MATERIALS = [
   // Empty space must stay first: a cell value of 0 means "empty".
   { name: "Eraser", colors: [[12, 14, 22], [12, 14, 22]], density: 0 },
-  {
-    name: "Sand",
-    colors: [[190, 134, 78], [250, 218, 156]],
-    density: 2,
-    spray: 1,
-    splash: 0.3,
-    update: updatePowder,
-  },
+  { name: "Sand", density: 2, glow: true, spray: 0.7, splash: 0.2, update: updatePowder },
   {
     name: "Water",
-    colors: [[142, 216, 250], [24, 74, 156]],
+    colors: [[112, 186, 226], [16, 48, 110]],
     density: 1,
     liquid: true,
-    spray: 2,
-    splash: 0.12,
+    spray: 1.6,
+    splash: 0.1,
     spread: 12,
     update: updateLiquid,
   },
-  { name: "Wall", colors: [[80, 87, 108], [92, 100, 122]], density: Infinity },
+  { name: "Wall", colors: [[62, 68, 88], [72, 79, 100]], density: Infinity },
 ];
 
 const EMPTY = 0;
+const SAND = 1;
 
 // Typed copies of the properties that are read for every cell.
 const DENSITY = Float32Array.from(MATERIALS, (material) => material.density);
 const IS_FIXED = Uint8Array.from(MATERIALS, (material) => (material.update ? 0 : 1));
 const IS_LIQUID = Uint8Array.from(MATERIALS, (material) => (material.liquid ? 1 : 0));
+const IS_GLOWING = Uint8Array.from(MATERIALS, (material) => (material.glow ? 1 : 0));
+
+// --- Palettes --------------------------------------------------------------
+
+// Poured sand moves slowly through these colors and back again. To add a
+// palette, add an entry; its button is created automatically.
+const PALETTES = [
+  {
+    name: "Aurora",
+    colors: [[72, 232, 170], [44, 196, 214], [88, 128, 245], [164, 102, 240], [238, 118, 204]],
+  },
+  {
+    name: "Sunset",
+    colors: [[255, 198, 112], [255, 150, 88], [246, 102, 104], [208, 78, 144], [122, 76, 178]],
+  },
+  {
+    name: "Ocean",
+    colors: [[190, 246, 234], [88, 214, 212], [40, 158, 216], [44, 106, 208], [72, 76, 182]],
+  },
+  {
+    name: "Candy",
+    colors: [[255, 158, 200], [255, 198, 150], [255, 240, 176], [160, 234, 202], [152, 190, 255],
+      [204, 166, 255]],
+  },
+  {
+    name: "Classic Sand",
+    colors: [[250, 222, 164], [230, 184, 116], [208, 150, 88], [178, 116, 72]],
+  },
+];
+
+function mix(from, to, amount) {
+  return from + (to - from) * amount;
+}
+
+// All colors are calculated once: a row of 256 colors for each material,
+// followed by a row for each palette. Particles store an index in this table.
+const COLORS_PER_ROW = 256;
+const colorTable = new Uint8Array((MATERIALS.length + PALETTES.length) * COLORS_PER_ROW * 3);
+
+function setTableColor(row, position, from, to, blend, brightness = 1) {
+  const index = (row * COLORS_PER_ROW + position) * 3;
+  for (let channel = 0; channel < 3; channel++) {
+    colorTable[index + channel] = Math.min(mix(from[channel], to[channel], blend) * brightness, 255);
+  }
+}
+
+MATERIALS.forEach(({ colors, liquid }, id) => {
+  if (!colors) return;
+  for (let i = 0; i < COLORS_PER_ROW; i++) {
+    // Liquids change color quickly near the surface, then slowly.
+    const blend = liquid ? Math.sqrt(i / 255) : i / 255;
+    setTableColor(id, i, colors[0], colors[1], blend);
+  }
+});
+
+PALETTES.forEach(({ colors }, paletteIndex) => {
+  const row = MATERIALS.length + paletteIndex;
+  for (let i = 0; i < COLORS_PER_ROW; i++) {
+    // Forward and back again, so the cycle has no visible seam.
+    const position = (1 - Math.abs((i / COLORS_PER_ROW) * 2 - 1)) * (colors.length - 1);
+    const stop = Math.min(Math.floor(position), colors.length - 2);
+    const blend = position - stop;
+    // Thin lighter and darker layers inside the wide color bands.
+    const layer = 1 + 0.09 * Math.sin((i / COLORS_PER_ROW) * Math.PI * 2 * 14);
+    setTableColor(row, i, colors[stop], colors[stop + 1], blend * blend * (3 - 2 * blend), layer);
+  }
+});
+
+let selectedPalette = 0;
 
 // --- Grid ------------------------------------------------------------------
 
-// The long side follows the window, so phones held upright get a tall grid.
-const isPortrait = window.innerHeight > window.innerWidth;
-const WIDTH = isPortrait ? 270 : 480;
-const HEIGHT = isPortrait ? 480 : 270;
-const CELL_COUNT = WIDTH * HEIGHT;
+// The grid always has about this many cells. Its shape follows the window.
+const TARGET_CELLS = 480 * 270;
+const MAX_CELLS = 131072;
+const MAX_SIDE = 1024;
+let WIDTH = 0;
+let HEIGHT = 0;
+let CELL_COUNT = 0;
 
 // One entry per cell, stored row by row: index = y * WIDTH + x.
-const cells = new Uint8Array(CELL_COUNT); // Material index.
-const shades = new Uint8Array(CELL_COUNT); // Position between the two colors.
-const velocityX = new Float32Array(CELL_COUNT); // Cells per step.
-const velocityY = new Float32Array(CELL_COUNT);
-const moved = new Uint8Array(CELL_COUNT); // 1 if the particle had its turn this step.
+const cells = new Uint8Array(MAX_CELLS); // Material index.
+const colorIndex = new Uint16Array(MAX_CELLS); // Position in colorTable.
+const heat = new Float32Array(MAX_CELLS); // How brightly a grain glows, 0 to 1.
+const velocityX = new Float32Array(MAX_CELLS); // Cells per step.
+const velocityY = new Float32Array(MAX_CELLS);
+const moved = new Uint8Array(MAX_CELLS); // 1 if the particle had its turn this step.
 
 // The grid is split into chunks, and chunks where nothing happens are skipped.
 const CHUNK_SIZE = 16;
-const CHUNKS_X = Math.ceil(WIDTH / CHUNK_SIZE);
-const CHUNKS_Y = Math.ceil(HEIGHT / CHUNK_SIZE);
-let awake = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks to update this step.
-let awakeNext = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks to update next step.
+let CHUNKS_X = 0;
+let CHUNKS_Y = 0;
+let awake = new Uint8Array(0); // Chunks to update this step.
+let awakeNext = new Uint8Array(0); // Chunks to update next step.
+
+// Fits the grid to the window. Existing content stays at the bottom center.
+function resizeGrid() {
+  const ratio = Math.min(Math.max(window.innerWidth / window.innerHeight, 0.25), 4);
+  // Tiny changes only stretch the picture a little, which nobody can see.
+  if (WIDTH > 0 && Math.abs(ratio / (WIDTH / HEIGHT) - 1) < 0.02) return;
+
+  const oldWidth = WIDTH;
+  const oldHeight = HEIGHT;
+  WIDTH = Math.round(Math.sqrt(TARGET_CELLS * ratio));
+  HEIGHT = Math.round(TARGET_CELLS / WIDTH);
+  CELL_COUNT = WIDTH * HEIGHT;
+  CHUNKS_X = Math.ceil(WIDTH / CHUNK_SIZE);
+  CHUNKS_Y = Math.ceil(HEIGHT / CHUNK_SIZE);
+  awake = new Uint8Array(CHUNKS_X * CHUNKS_Y);
+  awakeNext = new Uint8Array(CHUNKS_X * CHUNKS_Y).fill(1);
+
+  const shiftX = Math.floor((WIDTH - oldWidth) / 2);
+  const shiftY = HEIGHT - oldHeight;
+  for (const array of [cells, colorIndex, heat, velocityX, velocityY]) {
+    const old = array.slice(0, oldWidth * oldHeight);
+    array.fill(0);
+    for (let y = Math.max(shiftY, 0); y < HEIGHT; y++) {
+      for (let x = Math.max(shiftX, 0); x < Math.min(oldWidth + shiftX, WIDTH); x++) {
+        array[y * WIDTH + x] = old[(y - shiftY) * oldWidth + x - shiftX];
+      }
+    }
+  }
+  waveHeight.fill(0);
+  waveSpeed.fill(0);
+  twinkles.length = 0;
+  resizeImages();
+}
 
 function isInside(x, y) {
   return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
@@ -84,29 +185,41 @@ function wake(x, y) {
   awakeNext[bottom + right] = 1;
 }
 
-function setCell(x, y, id) {
+// "colorPhase" (0 to 1) is the position in the palette. A little randomness
+// blends the layers of sand into each other.
+function setCell(x, y, id, colorPhase = 0) {
   const index = y * WIDTH + x;
-  // The average shade drifts slowly, so poured sand forms faint layers.
-  const drift = Math.sin(performance.now() / 1500) * 0.12;
-  const blend = 0.5 + drift + (Math.random() + Math.random() - 1) * 0.38;
+  const { colors, glow } = MATERIALS[id];
+  const row = colors ? id : MATERIALS.length + selectedPalette;
+  const position = colors
+    ? (Math.random() + Math.random()) * 0.5 * COLORS_PER_ROW
+    : (colorPhase + randomSpread() * 0.018 + 1) * COLORS_PER_ROW;
   cells[index] = id;
-  shades[index] = blend * 255;
+  colorIndex[index] = row * COLORS_PER_ROW + (position & 255);
+  heat[index] = glow ? 1 : 0;
+  velocityX[index] = 0;
+  velocityY[index] = 0;
+  wake(x, y);
+}
+
+function removeCell(x, y) {
+  const index = y * WIDTH + x;
+  cells[index] = EMPTY;
+  heat[index] = 0;
   velocityX[index] = 0;
   velocityY[index] = 0;
   wake(x, y);
 }
 
 function clearGrid() {
-  cells.fill(EMPTY);
-  velocityX.fill(0);
-  velocityY.fill(0);
+  for (const array of [cells, heat, velocityX, velocityY]) array.fill(0);
   awakeNext.fill(1);
 }
 
 // --- Movement helpers ------------------------------------------------------
 
-const GRAVITY = 0.22; // Speed gained per step.
-const MAX_SPEED = 8; // Cells per step.
+const GRAVITY = 0.15; // Speed gained per step.
+const MAX_SPEED = 5.5; // Cells per step.
 const SINK_SPEED = 2.4; // Top speed inside a liquid.
 const RESTING_SPEED = 1; // Anything falling slower still supports what is above it.
 const SPLASH_SPEED = 2.5; // Slowest landing that can splash.
@@ -144,15 +257,18 @@ function move(x1, y1, x2, y2) {
   const from = y1 * WIDTH + x1;
   const to = y2 * WIDTH + x2;
   const id = cells[from];
-  const shade = shades[from];
+  const color = colorIndex[from];
+  const warmth = heat[from];
   const vx = velocityX[from];
   const vy = velocityY[from];
   cells[from] = cells[to];
-  shades[from] = shades[to];
+  colorIndex[from] = colorIndex[to];
+  heat[from] = heat[to];
   velocityX[from] = velocityX[to];
   velocityY[from] = velocityY[to];
   cells[to] = id;
-  shades[to] = shade;
+  colorIndex[to] = color;
+  heat[to] = warmth;
   velocityX[to] = vx;
   velocityY[to] = vy;
   moved[from] = cells[from] === EMPTY ? 0 : 1;
@@ -228,6 +344,11 @@ function fall(x, y, material) {
   y = trip.y;
 
   if (trip.wet) {
+    // Faster than anything can sink, so it has just come from the air.
+    if (vy > SINK_SPEED + 2 * GRAVITY) {
+      addRipple(x, 0.04);
+      if (material.glow) addLight(lightPulses, x, y, colorIndex[y * WIDTH + x] * 3, 0.2);
+    }
     vx *= 0.85;
     vy = Math.min(vy, SINK_SPEED);
   }
@@ -236,6 +357,7 @@ function fall(x, y, material) {
       const below = (y + 1) * WIDTH + x;
       if (isSupported(density, x, y)) {
         // Landed. Hard landings may splash, the rest keep some sideways speed.
+        if (material.liquid && vy > SPLASH_SPEED) addRipple(x, 0.012);
         const splashes = vy > SPLASH_SPEED && Math.random() < material.splash;
         vx = splashes ? randomSpread() * vy * 0.3 : vx * 0.6 + randomSpread() * vy * 0.2;
         vy = splashes ? -vy * (0.1 + Math.random() * 0.2) : 0;
@@ -263,7 +385,7 @@ function fall(x, y, material) {
 // ones, so piles get an uneven, natural shape.
 function canSlip(density, x, y, side) {
   if (canStep(density, x, y, x + side, y + 1)) return true;
-  const isSmooth = shades[y * WIDTH + x] % 3 !== 0;
+  const isSmooth = colorIndex[y * WIDTH + x] % 3 !== 0;
   return isSmooth && canEnter(density, x + side, y) &&
     canStep(density, x + side, y, x + side * 2, y + 1);
 }
@@ -330,7 +452,7 @@ function distanceToDrop(density, x, y, side) {
 // Pressure: pushes liquid out of an open side, faster the higher the liquid
 // stands. The particles are taken from the surface further back, because that is
 // where the level drops. This makes tall columns collapse and pools level out.
-const pressingColumns = new Uint16Array(WIDTH);
+const pressingColumns = new Uint16Array(MAX_SIDE);
 
 function pushSideways(x, y, side, material) {
   const density = material.density;
@@ -449,51 +571,183 @@ function step() {
   }
 }
 
+// --- Ripples and auto mode -------------------------------------------------
+
+// Waves on liquid surfaces: one height and one speed per column, which pull on
+// their neighbors like a row of springs. They only change how liquid is drawn.
+const waveHeight = new Float32Array(MAX_SIDE);
+const waveSpeed = new Float32Array(MAX_SIDE);
+const MAX_WAVE = 2.5;
+let waveTime = 0;
+
+// The push swings up and down, so a steady stream sends out one wave after
+// another instead of just pressing the surface down.
+function addRipple(x, strength) {
+  strength *= Math.sin(waveTime * 0.13);
+  for (let i = Math.max(x - 3, 0); i <= Math.min(x + 3, WIDTH - 1); i++) {
+    waveSpeed[i] -= strength * (1 - Math.abs(i - x) / 4);
+  }
+}
+
+function updateWaves() {
+  waveTime++;
+  for (let x = 0; x < WIDTH; x++) {
+    const left = waveHeight[Math.max(x - 1, 0)];
+    const right = waveHeight[Math.min(x + 1, WIDTH - 1)];
+    const pull = (left + right - 2 * waveHeight[x]) * 0.25 - waveHeight[x] * 0.004;
+    waveSpeed[x] = (waveSpeed[x] + pull) * 0.985;
+  }
+  for (let x = 0; x < WIDTH; x++) {
+    const height = waveHeight[x] + waveSpeed[x];
+    waveHeight[x] = Math.min(Math.max(height, -MAX_WAVE), MAX_WAVE);
+  }
+}
+
+// Auto mode: a few streams wander from side to side. When the sand gets close
+// to the top, it sinks through the floor like in an hourglass.
+const AUTO_STREAM_SIZE = 6; // Diameter in cells.
+const AUTO_STREAM_FLOW = 4; // Grains per step for each stream.
+let autoMode = false;
+let autoSteps = 0;
+let isDraining = false;
+let drainSpeed = 0; // Grows from 0 to 1, so draining starts gently.
+let stepsSinceDrained = 0;
+const drainOffset = new Float32Array(MAX_SIDE); // Pending movement per column.
+
+function updateAuto() {
+  autoSteps++;
+  const streams = Math.max(2, Math.round(WIDTH / 160));
+
+  if (isDraining) {
+    drainFloor(streams);
+    return;
+  }
+  for (let i = 0; i < streams; i++) {
+    // Two slow waves of different length never repeat in the same way.
+    const time = autoSteps / 60;
+    const sway = Math.sin(time * 0.21 + i * 2.1) * 0.75 + Math.sin(time * 0.093 + i * 4) * 0.25;
+    const x = (WIDTH / streams) * (i + 0.5 + sway * 0.55);
+    const phase = (time / COLOR_CYCLE + i / streams) % 1;
+    sprayLine(SAND, AUTO_STREAM_SIZE, x, 3, x, 3, AUTO_STREAM_FLOW, phase);
+  }
+  if (autoSteps % 30 === 0 && isNearlyFull()) {
+    isDraining = true;
+    drainSpeed = 0;
+    stepsSinceDrained = 0;
+    drainOffset.fill(0);
+  }
+}
+
+// True if resting particles have reached the top and fill most of the screen.
+function isNearlyFull() {
+  const topRow = Math.floor(HEIGHT * 0.14);
+  let resting = 0;
+  for (let index = topRow * WIDTH; index < (topRow + 1) * WIDTH; index++) {
+    if (IS_FIXED[cells[index]] === 0 && velocityY[index] < RESTING_SPEED) resting++;
+  }
+  if (resting < 8) return false;
+
+  let filled = 0;
+  for (let index = 0; index < CELL_COUNT; index++) if (cells[index] !== EMPTY) filled++;
+  return filled > CELL_COUNT * 0.5;
+}
+
+// Lowers whole columns, which keeps the color layers intact. Columns near a
+// funnel sink faster, so the layers bend toward it.
+function drainFloor(funnels) {
+  drainSpeed = Math.min(drainSpeed + 1 / 240, 1);
+  stepsSinceDrained++;
+  for (let x = 0; x < WIDTH; x++) {
+    const funnel = 0.5 - 0.5 * Math.cos(((x + 0.5) / WIDTH) * funnels * Math.PI * 2);
+    drainOffset[x] += drainSpeed * (0.22 + 0.3 * funnel);
+    if (drainOffset[x] < 1) continue;
+    drainOffset[x] -= 1;
+    if (lowerColumn(x)) stepsSinceDrained = 0;
+  }
+  // Start again once nothing has reached the floor for a while.
+  if (stepsSinceDrained > 90) isDraining = false;
+}
+
+// Moves everything that rests on the floor down by one cell, up to the first
+// gap or wall. Returns false if there is nothing to move.
+function lowerColumn(x) {
+  let y = HEIGHT - 1;
+  if (IS_FIXED[cells[y * WIDTH + x]] !== 0) return false;
+  for (; y > 0 && IS_FIXED[cells[(y - 1) * WIDTH + x]] === 0; y--) {
+    const to = y * WIDTH + x;
+    const from = to - WIDTH;
+    cells[to] = cells[from];
+    colorIndex[to] = colorIndex[from];
+    heat[to] = heat[from];
+    velocityX[to] = velocityX[from];
+    velocityY[to] = velocityY[from];
+  }
+  removeCell(x, y);
+  return true;
+}
+
 // --- Rendering: grid to image ----------------------------------------------
 
-function createCanvas(width, height) {
-  const element = document.createElement("canvas");
-  element.width = width;
-  element.height = height;
-  return element;
-}
-
 // The grid is drawn into this small image, which is then scaled up smoothly.
-const gridCanvas = createCanvas(WIDTH, HEIGHT);
+const gridCanvas = document.createElement("canvas");
 const gridContext = gridCanvas.getContext("2d");
-const image = gridContext.createImageData(WIDTH, HEIGHT);
-const pixels = image.data.fill(255);
+let image = null;
+let pixels = null;
+const background = new Uint8Array(MAX_CELLS * 3);
+const BACKGROUND_TOP = [13, 15, 29];
+const BACKGROUND_BOTTOM = [6, 7, 15];
 
-function mix(from, to, amount) {
-  return from + (to - from) * amount;
-}
+// Light is collected in an even smaller image, blurred and added on top.
+const LIGHT_SCALE = 4; // Grid cells per light cell.
+const lightCanvas = document.createElement("canvas");
+const lightContext = lightCanvas.getContext("2d");
+let lightImage = null;
+let lightWidth = 0;
+let lightHeight = 0;
+let light = null; // Red, green and blue for each light cell.
+let lightInput = null; // Light collected in the current frame.
+let lightPulses = null; // Fading light from grains that fell into liquid.
+let lightWide = null; // Work space for the blur.
+let lightSpare = null;
 
-// A vertical gradient. A little noise hides the steps between dark colors.
-const BACKGROUND_TOP = [17, 20, 32];
-const BACKGROUND_BOTTOM = [9, 11, 18];
-const background = new Uint8Array(CELL_COUNT * 3);
-for (let i = 0; i < background.length; i++) {
-  const channel = i % 3;
-  const blend = i / background.length;
-  background[i] = mix(BACKGROUND_TOP[channel], BACKGROUND_BOTTOM[channel], blend) + Math.random();
-}
-
-// All colors are calculated once: 256 blends for each material.
-const palette = new Uint8Array(MATERIALS.length * 256 * 3);
-MATERIALS.forEach(({ colors, liquid }, id) => {
-  for (let i = 0; i < 256; i++) {
-    // Liquids change color quickly near the surface, then slowly.
-    const blend = liquid ? Math.sqrt(i / 255) : i / 255;
-    for (let channel = 0; channel < 3; channel++) {
-      palette[(id * 256 + i) * 3 + channel] = mix(colors[0][channel], colors[1][channel], blend);
-    }
+function resizeImages() {
+  gridCanvas.width = WIDTH;
+  gridCanvas.height = HEIGHT;
+  image = gridContext.createImageData(WIDTH, HEIGHT);
+  pixels = image.data.fill(255);
+  for (let i = 0; i < CELL_COUNT * 3; i++) {
+    // A vertical gradient. A little noise hides the steps between dark colors.
+    const channel = i % 3;
+    const color = mix(BACKGROUND_TOP[channel], BACKGROUND_BOTTOM[channel], i / (CELL_COUNT * 3));
+    background[i] = color + Math.random();
+    pixels[((i / 3) | 0) * 4 + channel] = background[i];
   }
-});
 
-const blurredRows = new Float32Array(CELL_COUNT);
-const liquidAmount = new Float32Array(CELL_COUNT); // Blurred, 0 to 1.
-let depthAbove = new Float32Array(WIDTH);
-let depthHere = new Float32Array(WIDTH);
+  lightWidth = Math.ceil(WIDTH / LIGHT_SCALE);
+  lightHeight = Math.ceil(HEIGHT / LIGHT_SCALE);
+  lightCanvas.width = lightWidth;
+  lightCanvas.height = lightHeight;
+  lightImage = lightContext.createImageData(lightWidth, lightHeight);
+  lightImage.data.fill(255);
+  const size = lightWidth * lightHeight * 3;
+  light = new Float32Array(size);
+  lightInput = new Float32Array(size);
+  lightPulses = new Float32Array(size);
+  lightWide = new Float32Array(size);
+  lightSpare = new Float32Array(size);
+}
+
+function addLight(target, x, y, color, amount) {
+  const index = (((y / LIGHT_SCALE) | 0) * lightWidth + ((x / LIGHT_SCALE) | 0)) * 3;
+  target[index] += colorTable[color] * amount;
+  target[index + 1] += colorTable[color + 1] * amount;
+  target[index + 2] += colorTable[color + 2] * amount;
+}
+
+const blurredRows = new Float32Array(MAX_CELLS);
+const liquidAmount = new Float32Array(MAX_CELLS); // Blurred, 0 to 1.
+let depthAbove = new Float32Array(MAX_SIDE);
+let depthHere = new Float32Array(MAX_SIDE);
 
 // Blurs the liquid cells, which turns separate particles into one soft shape.
 // Weights are 1-4-6-4-1, first along rows and then along columns.
@@ -538,11 +792,40 @@ function findLiquidNear(x, y) {
   return EMPTY;
 }
 
-// Colors every cell. "trail" (0 to 1) is how much of the previous frame stays
-// visible in empty and liquid cells, which gives moving particles a soft tail.
-function renderGrid(trail) {
+// The amount of liquid at a cell, moved up or down by the waves.
+function wavyLiquidAmount(x, y) {
+  const index = y * WIDTH + x;
+  const here = liquidAmount[index];
+  const wave = waveHeight[x];
+  if (wave > -0.05 && wave < 0.05) return here;
+
+  // Look below for a raised surface and above for a lowered one.
+  const shift = Math.abs(wave);
+  const whole = shift | 0;
+  const direction = wave > 0 ? WIDTH : -WIDTH;
+  const near = index + direction * whole;
+  const far = near + direction;
+  if (far < 0 || far >= CELL_COUNT) return here;
+  const shifted = mix(liquidAmount[near], liquidAmount[far], shift - whole);
+  return wave > 0 ? Math.max(here, shifted) : Math.min(here, shifted);
+}
+
+let hasGrains = false; // True if the last image contained glowing grains.
+const SETTLED_BRIGHTNESS = 0.7;
+const TRAIL = 0.8; // How much of a light trail is left after one step.
+
+// Colors every cell and collects the light. "steps" is the time since the last
+// frame in physics steps.
+function renderGrid(steps) {
   blurLiquid();
   depthAbove.fill(0);
+  lightInput.fill(0);
+  const trail = Math.pow(TRAIL, steps);
+  const liquidTrail = Math.pow(0.5, steps);
+  const simulatedSteps = paused ? 0 : steps; // Glowing stops while paused.
+  const cooling = Math.pow(0.986, simulatedSteps);
+  const heating = 1 - Math.pow(0.85, simulatedSteps);
+  hasGrains = false;
 
   for (let y = 0; y < HEIGHT; y++) {
     for (let x = 0; x < WIDTH; x++) {
@@ -550,132 +833,255 @@ function renderGrid(trail) {
       const pixel = index * 4;
       let id = cells[index];
 
-      // Grains and solids are drawn as they are.
       if (id !== EMPTY && IS_LIQUID[id] === 0) {
-        const color = (id * 256 + shades[index]) * 3;
-        pixels[pixel] = palette[color];
-        pixels[pixel + 1] = palette[color + 1];
-        pixels[pixel + 2] = palette[color + 2];
         depthHere[x] = depthAbove[x];
+        if (IS_GLOWING[id] !== 0) {
+          drawGrain(x, y, index, cooling, heating);
+          hasGrains = true;
+          continue;
+        }
+        const color = colorIndex[index] * 3;
+        pixels[pixel] = colorTable[color];
+        pixels[pixel + 1] = colorTable[color + 1];
+        pixels[pixel + 2] = colorTable[color + 2];
         continue;
       }
 
-      // Most cells are empty: show the background and fade out old trails.
-      if (id === EMPTY && liquidAmount[index] <= 0.08) {
-        const red = background[index * 3];
-        const green = background[index * 3 + 1];
-        const blue = background[index * 3 + 2];
-        pixels[pixel] = red + ((pixels[pixel] - red) * trail | 0);
-        pixels[pixel + 1] = green + ((pixels[pixel + 1] - green) * trail | 0);
-        pixels[pixel + 2] = blue + ((pixels[pixel + 2] - blue) * trail | 0);
+      const amount = wavyLiquidAmount(x, y);
+      const backgroundRed = background[index * 3];
+      const backgroundGreen = background[index * 3 + 1];
+      const backgroundBlue = background[index * 3 + 2];
+
+      // Most cells are empty: show the background and fade out light trails.
+      // "| 0" rounds toward the new color, so old colors fade out completely.
+      if (id === EMPTY && amount <= 0.08) {
+        pixels[pixel] = backgroundRed + ((pixels[pixel] - backgroundRed) * trail | 0);
+        pixels[pixel + 1] = backgroundGreen + ((pixels[pixel + 1] - backgroundGreen) * trail | 0);
+        pixels[pixel + 2] = backgroundBlue + ((pixels[pixel + 2] - backgroundBlue) * trail | 0);
         depthHere[x] = 0;
         continue;
       }
 
       // Depth below the surface, averaged with the neighbors above.
       let depth = 0;
-      let opacity = Math.min(Math.max((liquidAmount[index] - 0.08) / 0.42, 0), 1);
+      let opacity = Math.min(Math.max((amount - 0.08) / 0.42, 0), 1);
       opacity = opacity * opacity * (3 - 2 * opacity);
       if (id !== EMPTY) {
         const above = depthAbove[x];
         const aboveLeft = x > 0 ? depthAbove[x - 1] : above;
         const aboveRight = x < WIDTH - 1 ? depthAbove[x + 1] : above;
         depth = (aboveLeft + 2 * above + aboveRight) / 4 + 1;
-        opacity = Math.max(opacity, 0.5); // Keep single drops visible.
-      } else if (opacity > 0) {
+        // Keep single drops visible.
+        if (liquidAmount[index] < 0.45) opacity = Math.max(opacity, 0.5);
+      } else {
         id = findLiquidNear(x, y);
-        if (id === EMPTY) opacity = 0;
       }
       depthHere[x] = depth;
 
-      const color = (id * 256 + Math.min(depth * 2, 255) | 0) * 3;
-      const red = mix(background[index * 3], palette[color], opacity) | 0;
-      const green = mix(background[index * 3 + 1], palette[color + 1], opacity) | 0;
-      const blue = mix(background[index * 3 + 2], palette[color + 2], opacity) | 0;
-      // "| 0" rounds toward the new color, so old colors fade out completely.
-      pixels[pixel] = red + ((pixels[pixel] - red) * trail | 0);
-      pixels[pixel + 1] = green + ((pixels[pixel + 1] - green) * trail | 0);
-      pixels[pixel + 2] = blue + ((pixels[pixel + 2] - blue) * trail | 0);
+      const color = (id * COLORS_PER_ROW + Math.min(depth * 2, 255) | 0) * 3;
+      const red = mix(backgroundRed, colorTable[color], opacity) | 0;
+      const green = mix(backgroundGreen, colorTable[color + 1], opacity) | 0;
+      const blue = mix(backgroundBlue, colorTable[color + 2], opacity) | 0;
+      pixels[pixel] = red + ((pixels[pixel] - red) * liquidTrail | 0);
+      pixels[pixel + 1] = green + ((pixels[pixel + 1] - green) * liquidTrail | 0);
+      pixels[pixel + 2] = blue + ((pixels[pixel + 2] - blue) * liquidTrail | 0);
+      if (opacity > 0.5) addLight(lightInput, x, y, color, 0.003);
+      if (velocityY[index] > 1.5 && liquidAmount[index] < 0.45 && cells[index] !== EMPTY) {
+        drawTrail(x, y, index, red * 0.8, green * 0.8, blue * 0.8);
+      }
     }
     [depthAbove, depthHere] = [depthHere, depthAbove];
   }
+
+  drawTwinkles(simulatedSteps);
   gridContext.putImageData(image, 0, 0);
+  drawLight(steps);
+}
+
+// Draws one glowing grain: bright while it falls, dimmer once it has settled.
+function drawGrain(x, y, index, cooling, heating) {
+  const speed = velocityY[index];
+  let warmth = heat[index];
+  // Liquid cools grains down, even while they are still sinking.
+  const isFalling = speed > 1.5 && (y === 0 || IS_LIQUID[cells[index - WIDTH]] === 0);
+  if (isFalling) warmth += (1 - warmth) * heating;
+  else warmth = warmth < 0.004 ? 0 : warmth * cooling;
+  heat[index] = warmth;
+
+  const color = colorIndex[index] * 3;
+  const pixel = index * 4;
+  const brightness = SETTLED_BRIGHTNESS + (1 - SETTLED_BRIGHTNESS) * warmth;
+  const white = 35 * warmth * warmth;
+  const red = colorTable[color] * brightness + white;
+  const green = colorTable[color + 1] * brightness + white;
+  const blue = colorTable[color + 2] * brightness + white;
+  pixels[pixel] = red;
+  pixels[pixel + 1] = green;
+  pixels[pixel + 2] = blue;
+  addLight(lightInput, x, y, color, 0.003 + warmth * warmth * (isFalling ? 0.3 : 0.02));
+
+  if (isFalling) drawTrail(x, y, index, red * 0.85, green * 0.85, blue * 0.85);
+}
+
+// Fills the gap to the previous position of a falling particle, so its trail is
+// one soft line instead of separate dots.
+function drawTrail(x, y, index, red, green, blue) {
+  const speed = velocityY[index];
+  const length = Math.min(Math.ceil(speed), y);
+  const slope = velocityX[index] / speed;
+  for (let i = 1; i <= length; i++) {
+    const trailX = x - Math.round(slope * i);
+    if (trailX < 0 || trailX >= WIDTH) return;
+    const trailIndex = (y - i) * WIDTH + trailX;
+    if (cells[trailIndex] !== EMPTY) return;
+    const strength = 1 - i / (length + 1);
+    const pixel = trailIndex * 4;
+    pixels[pixel] = Math.max(pixels[pixel], red * strength);
+    pixels[pixel + 1] = Math.max(pixels[pixel + 1], green * strength);
+    pixels[pixel + 2] = Math.max(pixels[pixel + 2], blue * strength);
+  }
+}
+
+// A few settled grains light up softly: { index, age, duration } in steps.
+const twinkles = [];
+const TWINKLE_CHANCE = 0.4; // Attempts per step at a random cell.
+
+function drawTwinkles(steps) {
+  if (Math.random() < TWINKLE_CHANCE * steps) {
+    const index = (Math.random() * CELL_COUNT) | 0;
+    if (IS_GLOWING[cells[index]] !== 0 && heat[index] < 0.1) {
+      twinkles.push({ index, age: 0, duration: 90 + Math.random() * 90 });
+    }
+  }
+  for (let i = twinkles.length - 1; i >= 0; i--) {
+    const twinkle = twinkles[i];
+    const { index } = twinkle;
+    twinkle.age += steps;
+    if (twinkle.age >= twinkle.duration || IS_GLOWING[cells[index]] === 0) {
+      twinkles.splice(i, 1);
+      continue;
+    }
+    const strength = Math.sin((twinkle.age / twinkle.duration) * Math.PI) ** 2;
+    const color = colorIndex[index] * 3;
+    for (let channel = 0; channel < 3; channel++) {
+      const bright = colorTable[color + channel] * 0.6 + 102;
+      pixels[index * 4 + channel] = mix(pixels[index * 4 + channel], bright, strength);
+    }
+    addLight(lightInput, index % WIDTH, (index / WIDTH) | 0, color, strength * 0.25);
+  }
+}
+
+// One blur pass over rows or columns. "stride" is the distance between samples
+// in light cells: larger strides reach further at the same cost.
+function blurLight(source, target, stride, alongRows) {
+  for (let y = 0; y < lightHeight; y++) {
+    for (let x = 0; x < lightWidth; x++) {
+      const index = (y * lightWidth + x) * 3;
+      let before = index;
+      let after = index;
+      if (alongRows) {
+        before = (y * lightWidth + Math.max(x - stride, 0)) * 3;
+        after = (y * lightWidth + Math.min(x + stride, lightWidth - 1)) * 3;
+      } else {
+        before = (Math.max(y - stride, 0) * lightWidth + x) * 3;
+        after = (Math.min(y + stride, lightHeight - 1) * lightWidth + x) * 3;
+      }
+      for (let channel = 0; channel < 3; channel++) {
+        target[index + channel] = source[index + channel] * 0.5 +
+          (source[before + channel] + source[after + channel]) * 0.25;
+      }
+    }
+  }
+}
+
+function drawLight(steps) {
+  // Light follows its sources with a delay, so it never flickers.
+  const follow = 1 - Math.pow(0.84, steps);
+  const fade = Math.pow(0.95, steps);
+  for (let i = 0; i < light.length; i++) {
+    light[i] += (lightInput[i] + lightPulses[i] - light[i]) * follow;
+    lightPulses[i] *= fade;
+  }
+
+  // A small blur gives a bright core and a wide one a soft halo around it.
+  blurLight(light, lightSpare, 1, true);
+  blurLight(lightSpare, lightWide, 1, false);
+  const data = lightImage.data;
+  for (let i = 0; i < light.length; i++) lightInput[i] = lightWide[i];
+  for (const stride of [1, 2, 3, 5]) {
+    blurLight(lightWide, lightSpare, stride, true);
+    blurLight(lightSpare, lightWide, stride, false);
+  }
+  for (let i = 0, pixel = 0; i < light.length; i += 3, pixel += 4) {
+    const red = lightInput[i] * 0.7 + lightWide[i] * 1.3;
+    const green = lightInput[i + 1] * 0.7 + lightWide[i + 1] * 1.3;
+    const blue = lightInput[i + 2] * 0.7 + lightWide[i + 2] * 1.3;
+    // Compresses strong light by its brightest channel, which keeps its color.
+    const strength = 190 / (Math.max(red, green, blue) + 120);
+    data[pixel] = red * strength;
+    data[pixel + 1] = green * strength;
+    data[pixel + 2] = blue * strength;
+  }
+  lightContext.putImageData(lightImage, 0, 0);
+  gridContext.globalCompositeOperation = "screen"; // Adds light without clipping.
+  gridContext.drawImage(lightCanvas, 0, 0, lightWidth * LIGHT_SCALE, lightHeight * LIGHT_SCALE);
 }
 
 // --- Rendering: image to screen --------------------------------------------
 
 const canvas = document.getElementById("canvas");
 const context = canvas.getContext("2d", { alpha: false });
-canvas.style.setProperty("--ratio", WIDTH / HEIGHT);
 
 // Match the canvas to the screen pixels, so scaling and outline stay smooth.
-new ResizeObserver(() => {
+function resizeCanvas() {
   const pixelRatio = Math.min(window.devicePixelRatio, 2);
-  canvas.width = Math.max(1, Math.round(canvas.clientWidth * pixelRatio));
-  canvas.height = Math.max(1, Math.round(canvas.clientHeight * pixelRatio));
-}).observe(canvas);
-
-// Shrinking the image in halves and enlarging it again blurs it cheaply.
-const glowCanvases = [2, 4, 8, 16].map((divisor) =>
-  createCanvas(Math.ceil(WIDTH / divisor), Math.ceil(HEIGHT / divisor)));
-const GLOW_STRENGTH = 0.22;
-
-function drawScaled(source, target) {
-  const targetContext = target.getContext("2d");
-  targetContext.globalCompositeOperation = "copy";
-  targetContext.drawImage(source, 0, 0, target.width, target.height);
-}
-
-// The glow is added to the small image, so the screen needs only one large draw.
-function addGlow() {
-  drawScaled(gridCanvas, glowCanvases[0]);
-  for (let i = 1; i < glowCanvases.length; i++) drawScaled(glowCanvases[i - 1], glowCanvases[i]);
-  for (let i = glowCanvases.length - 1; i > 0; i--) drawScaled(glowCanvases[i], glowCanvases[i - 1]);
-
-  gridContext.globalCompositeOperation = "lighter";
-  gridContext.globalAlpha = GLOW_STRENGTH;
-  gridContext.drawImage(glowCanvases[0], 0, 0, WIDTH, HEIGHT);
+  canvas.width = Math.max(1, Math.round(window.innerWidth * pixelRatio));
+  canvas.height = Math.max(1, Math.round(window.innerHeight * pixelRatio));
 }
 
 function drawScreen() {
   context.drawImage(gridCanvas, 0, 0, canvas.width, canvas.height);
-  if (cursor) drawBrushOutline();
+  if (cursor && (!isIdle || drawingPointer !== null)) drawBrushOutline();
 }
 
 function drawBrushOutline() {
-  const scale = canvas.width / WIDTH;
-  const radius = Math.max((brushSize / 2) * scale, 3);
+  const scaleX = canvas.width / WIDTH;
+  const scaleY = canvas.height / HEIGHT;
+  const radius = Math.max((brushSize / 2) * scaleX, 4);
   context.beginPath();
-  context.arc(cursor.x * scale, cursor.y * scale, radius, 0, Math.PI * 2);
+  context.arc(cursor.x * scaleX, cursor.y * scaleY, radius, 0, Math.PI * 2);
   // A dark line under a light one is visible on every material.
   context.lineWidth = 3;
-  context.strokeStyle = "rgba(0, 0, 0, 0.35)";
+  context.strokeStyle = "rgba(0, 0, 0, 0.25)";
   context.stroke();
   context.lineWidth = 1.25;
-  context.strokeStyle = "rgba(255, 255, 255, 0.75)";
+  context.strokeStyle = "rgba(255, 255, 255, 0.5)";
   context.stroke();
 }
 
 // --- Drawing ---------------------------------------------------------------
 
-let selectedMaterial = 1;
-let brushSize = 20; // Diameter in cells.
+const COLOR_CYCLE = 36; // Seconds of pouring for one trip through a palette.
+
+let selectedMaterial = SAND;
+let brushSize = 8; // Diameter in cells.
+let pourPhase = 0; // Position in the palette, 0 to 1.
 let cursor = null; // { x, y } in cells while the pointer is over the canvas.
 let drawingPointer = null; // Id of the pointer that is drawing.
 
 // Scatters particles around random points on a line, denser near its center.
 // They never replace anything heavier, so pouring sand cannot destroy a wall.
-function sprayLine(x1, y1, x2, y2, count) {
+function sprayLine(id, size, x1, y1, x2, y2, count, colorPhase) {
   for (let i = randomRound(count); i > 0; i--) {
     const position = Math.random();
     const angle = Math.random() * Math.PI * 2;
-    const distance = (brushSize / 2) * Math.pow(Math.random(), 0.7);
+    const distance = (size / 2) * Math.random();
     const x = Math.floor(mix(x1, x2, position) + Math.cos(angle) * distance);
     const y = Math.floor(mix(y1, y2, position) + Math.sin(angle) * distance);
-    if (!canEnter(DENSITY[selectedMaterial], x, y)) continue;
-    setCell(x, y, selectedMaterial);
-    velocityX[y * WIDTH + x] = randomSpread() * 0.3;
-    velocityY[y * WIDTH + x] = 1 + Math.random();
+    if (!canEnter(DENSITY[id], x, y)) continue;
+    setCell(x, y, id, colorPhase);
+    velocityX[y * WIDTH + x] = randomSpread() * 0.15;
+    velocityY[y * WIDTH + x] = 1.6 + Math.random() * 0.6;
   }
 }
 
@@ -693,7 +1099,7 @@ function fillCircle(centerX, centerY) {
       if (!isMiddle && dx * dx + dy * dy > radius * radius) continue;
       // Leave matching cells alone, so they keep their shade.
       if (isInside(x, y) && cells[y * WIDTH + x] !== selectedMaterial) {
-        setCell(x, y, selectedMaterial);
+        setCell(x, y, selectedMaterial, pourPhase);
       }
     }
   }
@@ -704,7 +1110,8 @@ function drawLine(x1, y1, x2, y2) {
   const length = Math.hypot(x2 - x1, y2 - y1);
   const { spray } = MATERIALS[selectedMaterial];
   if (spray) {
-    sprayLine(x1, y1, x2, y2, length * brushSize * 0.15 * spray);
+    const count = length * brushSize * 0.12 * spray;
+    sprayLine(selectedMaterial, brushSize, x1, y1, x2, y2, count, pourPhase);
     return;
   }
   const steps = Math.ceil(length / Math.max(brushSize / 8, 1)) || 1;
@@ -716,8 +1123,10 @@ function drawLine(x1, y1, x2, y2) {
 // Called once per step while the pointer is down, even if it does not move.
 function pour() {
   const { spray } = MATERIALS[selectedMaterial];
-  if (spray) sprayLine(cursor.x, cursor.y, cursor.x, cursor.y, brushSize * spray);
-  else fillCircle(cursor.x, cursor.y);
+  const { x, y } = cursor;
+  if (spray) sprayLine(selectedMaterial, brushSize, x, y, x, y, brushSize * spray, pourPhase);
+  else fillCircle(x, y);
+  pourPhase = (pourPhase + 1 / (COLOR_CYCLE * 60)) % 1;
 }
 
 function pointerToCell(event) {
@@ -760,32 +1169,66 @@ const brushInput = document.getElementById("brush-size");
 const brushValue = document.getElementById("brush-value");
 const pauseButton = document.getElementById("pause");
 const clearButton = document.getElementById("clear");
+const autoButton = document.getElementById("auto");
+const paletteButtons = document.getElementById("palettes");
+const paletteName = document.getElementById("palette-name");
 const fpsCounter = document.getElementById("fps");
 
 let paused = false;
 
+// Marks one button of a group as selected.
+function selectButton(selected) {
+  for (const button of selected.parentElement.children) {
+    button.setAttribute("aria-pressed", button === selected);
+  }
+}
+
+function toCssGradient(colors) {
+  return `linear-gradient(135deg, ${colors.map((color) => `rgb(${color.join(", ")})`).join(", ")})`;
+}
+
+function createSwatch(background) {
+  const swatch = document.createElement("span");
+  swatch.className = "swatch";
+  swatch.style.background = background;
+  return swatch;
+}
+
 function addMaterialButton(id) {
   const { name, colors } = MATERIALS[id];
   const button = document.createElement("button");
-  const swatch = document.createElement("span");
-  const swatchColor = colors[0].map((value, channel) => mix(value, colors[1][channel], 0.5));
   button.type = "button";
-  swatch.className = "swatch";
-  swatch.style.background = `rgb(${swatchColor.join(", ")})`;
-  button.append(swatch, name);
-  button.setAttribute("aria-pressed", id === selectedMaterial);
+  // Materials without their own colors show the palette, see style.css.
+  button.append(createSwatch(colors ? toCssGradient(colors) : "var(--palette)"), name);
   button.addEventListener("click", () => {
     selectedMaterial = id;
-    for (const other of materialButtons.children) {
-      other.setAttribute("aria-pressed", other === button);
-    }
+    selectButton(button);
   });
   materialButtons.append(button);
+  if (id === selectedMaterial) selectButton(button);
+}
+
+function addPaletteButton(index) {
+  const { name, colors } = PALETTES[index];
+  const button = document.createElement("button");
+  button.type = "button";
+  button.title = name;
+  button.setAttribute("aria-label", name);
+  button.append(createSwatch(toCssGradient(colors)));
+  button.addEventListener("click", () => {
+    selectedPalette = index;
+    paletteName.textContent = name;
+    document.body.style.setProperty("--palette", toCssGradient(colors));
+    selectButton(button);
+  });
+  paletteButtons.append(button);
+  if (index === selectedPalette) button.click();
 }
 
 // The eraser is first in the list, but its button goes last.
 for (let id = 1; id < MATERIALS.length; id++) addMaterialButton(id);
 addMaterialButton(EMPTY);
+for (let index = 0; index < PALETTES.length; index++) addPaletteButton(index);
 
 function updateBrushSize() {
   brushSize = Number(brushInput.value);
@@ -801,10 +1244,47 @@ pauseButton.addEventListener("click", () => {
 
 clearButton.addEventListener("click", clearGrid);
 
+autoButton.addEventListener("click", () => {
+  autoMode = !autoMode;
+  isDraining = false;
+  autoButton.setAttribute("aria-pressed", autoMode);
+});
+
 window.addEventListener("keydown", (event) => {
   if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key.toLowerCase() === "f") fpsCounter.hidden = !fpsCounter.hidden;
 });
+
+// The toolbar and the cursor fade out when nobody uses them.
+const IDLE_DELAY = 3000; // Milliseconds.
+let isIdle = false;
+let idleTimer = 0;
+
+function setIdle(value) {
+  isIdle = value;
+  document.body.classList.toggle("idle", value);
+}
+
+function showControls() {
+  setIdle(false);
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(setIdle, IDLE_DELAY, true);
+}
+
+for (const type of ["pointermove", "pointerdown", "keydown", "focusin"]) {
+  window.addEventListener(type, showControls);
+}
+showControls();
+
+// Resizing the grid waits until the window has stopped changing.
+let resizeTimer = 0;
+window.addEventListener("resize", () => {
+  resizeCanvas();
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(resizeGrid, 200);
+});
+resizeCanvas();
+resizeGrid();
 
 // --- Main loop -------------------------------------------------------------
 
@@ -839,15 +1319,16 @@ function frame(now) {
   while (unsimulatedTime >= STEP_TIME) {
     unsimulatedTime -= STEP_TIME;
     if (drawingPointer !== null) pour();
-    if (!paused) step();
+    if (paused) continue;
+    if (autoMode) updateAuto();
+    step();
+    updateWaves();
   }
 
-  // Once everything is still and the trails have faded, keep the last image.
-  quietFrames = awakeNext.includes(1) || drawingPointer !== null ? 0 : quietFrames + 1;
-  if (quietFrames < 60) {
-    renderGrid(Math.pow(0.5, elapsed / STEP_TIME));
-    addGlow();
-  }
+  // Keep the last image while nothing changes. Settled grains still twinkle.
+  const isActive = awakeNext.includes(1) || (hasGrains && !paused);
+  quietFrames = isActive || drawingPointer !== null ? 0 : quietFrames + 1;
+  if (quietFrames < 180) renderGrid(elapsed / STEP_TIME);
   drawScreen();
 }
 

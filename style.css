@@ -1,10 +1,10 @@
 :root {
-  --page: #07080d;
-  --control: #141824;
-  --control-hover: #1e2433;
-  --line: #2b3245;
-  --text: #e6e9f2;
-  --text-dim: #969db1;
+  --page: #06070f;
+  --panel: rgba(16, 19, 34, 0.82);
+  --control-hover: rgba(255, 255, 255, 0.07);
+  --line: rgba(255, 255, 255, 0.14);
+  --text: #e8eaf4;
+  --text-dim: #a3a9c0;
 }
 
 * {
@@ -13,16 +13,7 @@
 
 body {
   margin: 0;
-  height: 100vh;
-  height: 100dvh; /* Excludes the browser bars on phones. */
-  padding:
-    max(12px, env(safe-area-inset-top))
-    max(12px, env(safe-area-inset-right))
-    max(12px, env(safe-area-inset-bottom))
-    max(12px, env(safe-area-inset-left));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  overflow: hidden;
   background: var(--page);
   color: var(--text);
   font: 14px/1 system-ui, sans-serif;
@@ -31,34 +22,21 @@ body {
   -webkit-user-select: none;
 }
 
-/* The stage takes all free space; the screen is the largest box that fits. */
-.stage {
-  flex: 1;
-  min-height: 0;
-  container-type: size;
-  display: grid;
-  place-items: center;
-}
-
-.screen {
-  position: relative;
-}
-
-/* main.js sets --ratio to the width of the grid divided by its height. */
 canvas {
+  position: fixed;
+  inset: 0;
   display: block;
-  width: min(100cqw, 100cqh * var(--ratio, 1.7778));
-  aspect-ratio: var(--ratio, 1.7778);
-  border-radius: 8px;
+  width: 100%;
+  height: 100%;
   cursor: crosshair;
   touch-action: none; /* Dragging draws instead of scrolling. */
   -webkit-touch-callout: none;
 }
 
 .fps {
-  position: absolute;
-  top: 10px;
-  right: 12px;
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
   color: var(--text-dim);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -66,16 +44,39 @@ canvas {
 }
 
 .toolbar {
+  position: fixed;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px 28px;
+  gap: 6px 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  transition: opacity 0.4s;
+}
+
+/* main.js adds "idle" when nobody has used the page for a while. The toolbar
+   stays while it has keyboard focus. */
+.idle canvas {
+  cursor: none;
+}
+
+.idle .toolbar:not(:has(:focus-visible)) {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: 1.5s;
 }
 
 .group {
   display: flex;
-  gap: 6px;
+  gap: 2px;
 }
 
 button {
@@ -84,12 +85,13 @@ button {
   justify-content: center;
   gap: 8px;
   height: 40px;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 6px;
-  background: var(--control);
+  border-radius: 8px;
+  background: none;
   color: var(--text-dim);
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation; /* No double-tap zoom. */
 }
@@ -100,7 +102,8 @@ button:hover {
 }
 
 button[aria-pressed="true"] {
-  border-color: var(--text);
+  border-color: var(--line);
+  background: var(--control-hover);
   color: var(--text);
 }
 
@@ -110,15 +113,38 @@ button[aria-pressed="true"] {
 }
 
 .swatch {
-  width: 12px;
-  height: 12px;
-  border-radius: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
   box-shadow: 0 0 0 1px var(--line);
 }
 
 /* Fixed width, so switching between "Pause" and "Resume" moves nothing. */
 .pause {
+  width: 78px;
+}
+
+.palette {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.palette button {
+  width: 36px;
+  padding: 0;
+}
+
+.palette .swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+}
+
+/* Wide enough for the longest name, so the toolbar keeps its size. */
+.palette-name {
   width: 84px;
+  color: var(--text-dim);
 }
 
 .brush {
@@ -129,7 +155,7 @@ button[aria-pressed="true"] {
 }
 
 .brush input {
-  width: 130px;
+  width: 110px;
   height: 40px;
   margin: 0;
   accent-color: var(--text);
@@ -144,7 +170,8 @@ button[aria-pressed="true"] {
 
 @media (max-width: 480px) {
   .toolbar {
-    gap: 10px 16px;
+    width: 100%;
+    gap: 2px 12px;
   }
 
   #materials {
@@ -153,7 +180,7 @@ button[aria-pressed="true"] {
 
   #materials button {
     flex: 1;
-    padding: 0 6px;
+    padding: 0 4px;
   }
 
   .brush {
@@ -163,17 +190,27 @@ button[aria-pressed="true"] {
   .brush input {
     flex: 1;
     width: 0;
-    min-width: 0;
+  }
+
+  .brush-label {
+    display: none;
+  }
+
+  /* Its own row, so the slider and the buttons below fit next to each other. */
+  .palette {
+    width: 100%;
+    justify-content: center;
   }
 }
 
-/* Phones in landscape: keep the toolbar on one row to leave room for the canvas. */
 @media (max-height: 480px) {
   .toolbar {
-    gap: 8px 14px;
+    padding: 2px 10px;
+    gap: 0 14px;
   }
 
+  button,
   .brush input {
-    width: 100px;
+    height: 36px;
   }
 }

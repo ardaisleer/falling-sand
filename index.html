@@ -4,29 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0d0f1d">
   <title>Falling Sand</title>
   <link rel="stylesheet" href="style.css">
   <script src="main.js" defer></script>
 </head>
 <body>
-  <main class="stage">
-    <div class="screen">
-      <canvas id="canvas" role="img" aria-label="Falling sand simulation. Click and drag to draw."></canvas>
-      <output id="fps" class="fps" hidden></output>
-    </div>
-  </main>
+  <canvas id="canvas" role="img" aria-label="Falling sand simulation. Click and drag to draw."></canvas>
+  <output id="fps" class="fps" hidden></output>
 
   <div class="toolbar">
-    <!-- Material buttons are created in main.js from the MATERIALS list. -->
+    <!-- These buttons are created in main.js from the MATERIALS and PALETTES lists. -->
     <div id="materials" class="group" role="group" aria-label="Material"></div>
 
+    <div class="palette">
+      <div id="palettes" class="group" role="group" aria-label="Sand palette"></div>
+      <span id="palette-name" class="palette-name"></span>
+    </div>
+
     <label class="brush">
-      Brush
-      <input id="brush-size" type="range" min="1" max="60" value="20">
-      <output id="brush-value" for="brush-size">20</output>
+      <span class="brush-label">Brush</span>
+      <input id="brush-size" type="range" aria-label="Brush size" min="1" max="60" value="8">
+      <output id="brush-value" for="brush-size">8</output>
     </label>
 
     <div class="group">
+      <button id="auto" type="button" aria-pressed="false">Auto</button>
       <button id="pause" class="pause" type="button">Pause</button>
       <button id="clear" type="button">Clear</button>
     </div>

@@ -1,7 +1,7 @@
 # Falling Sand
 
-A smooth falling sand simulation that runs in the browser. Plain HTML, CSS and
-JavaScript, with no libraries and no build step.
+A calm, glowing falling sand simulation that runs in the browser. Plain HTML,
+CSS and JavaScript, with no libraries and no build step.
 
 ## Run it
 
@@ -11,19 +11,25 @@ Double-click `index.html`.
 
 | Control | What it does |
 | --- | --- |
-| Click or touch and drag on the canvas | Draw with the selected material. Hold still to keep pouring. |
-| Sand, Water | Spray loose particles. They never replace anything heavier, so walls stay intact. |
+| Click or touch and drag | Draw with the selected material. Hold still to keep pouring. |
+| Sand, Water | Pour loose particles. They never replace anything heavier, so walls stay intact. |
 | Wall, Eraser | Draw a solid shape that replaces whatever is there. |
+| Colored circles | Choose the palette for new sand: Aurora, Sunset, Ocean, Candy or Classic Sand. Sand that is already there keeps its colors. |
 | Brush | Set the brush size, from 1 to 60 cells. The outline at the cursor shows it. |
+| Auto | Let a few streams pour by themselves. When the sand gets close to the top, it drains through the floor and starts again. |
 | Pause / Resume | Stop and restart the simulation. You can still draw while it is paused. |
-| Clear | Empty the canvas. |
+| Clear | Empty the screen. |
 | F key | Show or hide the FPS counter. |
+
+The toolbar fades out after three seconds without input. Move the mouse, touch
+the screen or press a key to bring it back.
 
 ## How it works
 
-The world is a grid of 480x270 cells (270x480 if the window is taller than it is
-wide when the page loads). Each cell holds one material, and all cell data is
-stored in typed arrays.
+The world is a grid of about 130,000 cells that takes the shape of the window
+(480x270 on a 16:9 screen). Each cell holds one material, and all cell data is
+stored in typed arrays. When the window changes shape, the grid does too, and
+its content stays at the bottom center.
 
 ### Physics
 
@@ -46,33 +52,37 @@ refreshes. In `step()`:
 The grid is divided into chunks of 16x16 cells. Chunks where nothing happens are
 skipped until something moves in or next to them.
 
-### Rendering
+### Color and light
 
-`renderGrid()` colors one image with one pixel per cell, and `drawScreen()`
-scales it up smoothly.
-
-- Liquid cells are blurred into one soft shape. Their color depends on the depth
-  below the surface.
-- Moving particles leave a short fading trail.
-- The glow is a blurred copy of the image, added on top before scaling.
+- While you pour, the color moves slowly through the palette and back. Each grain
+  keeps the color it was poured with, which creates the layers.
+- Each grain has a heat value. It is high while the grain falls and fades after it
+  settles, so grains glow first and then cool down to a dimmer color.
+- `renderGrid()` colors one image with one pixel per cell and collects the light of
+  all grains in a much smaller image. `drawLight()` blurs that image and adds it on
+  top. Light follows its sources with a short delay, so it never flickers.
+- Liquid cells are blurred into one soft shape. Ripples move its surface up and
+  down when something falls in. They only change the picture, not the physics.
 
 ## Add a material
 
 All materials are defined in the `MATERIALS` list at the top of `main.js`. Add
 an entry at the end of the list, and its button appears automatically. For
-example, oil that floats on water:
+example, oil that floats on water, and snow:
 
 ```js
-{ name: "Oil", colors: [[214, 160, 84], [84, 48, 28]], density: 0.5, liquid: true, spray: 2, spread: 6, update: updateLiquid },
+{ name: "Oil", colors: [[214, 160, 84], [84, 48, 28]], density: 0.5, liquid: true, spray: 1.6, spread: 6, update: updateLiquid },
+{ name: "Snow", colors: [[200, 214, 236], [240, 246, 255]], density: 0.8, glow: true, spray: 0.7, update: updatePowder },
 ```
 
 | Property | Meaning |
 | --- | --- |
 | `name` | Button label. |
-| `colors` | Two `[red, green, blue]` colors. Grains and solids get a random blend that stays with each particle. Liquids go from the first color at the surface to the second one deep down. |
+| `colors` | Two `[red, green, blue]` colors. Grains and solids get a random blend that stays with each particle. Liquids go from the first color at the surface to the second one deep down. Leave it out to use the selected palette. |
 | `density` | Particles push aside anything less dense. Empty space is 0, water 1, sand 2. |
+| `glow` | `true` makes particles shine while they fall and cool down after they settle. |
 | `liquid` | `true` draws the material as one soft, continuous body. |
-| `spray` | How much the brush sprays. Leave it out to draw a solid shape. |
+| `spray` | How much the brush pours. Leave it out to draw a solid shape. |
 | `splash` | Optional. Chance (0 to 1) that a particle bounces after a hard landing. |
 | `spread` | Liquids only. How many cells they can flow sideways per step. |
 | `update` | `updatePowder`, `updateLiquid` or your own function. Leave it out for materials that never move. |
@@ -81,8 +91,13 @@ For new behavior, write a function that takes `(x, y, material)`. Check target
 cells with `canStep()` and move the particle with `move()`. If the particle waits
 but should be updated again in the next step, call `wake(x, y)`.
 
+## Add a palette
+
+Add an entry with a name and at least two colors to the `PALETTES` list in
+`main.js`. Its button appears automatically.
+
 ## Files
 
 - `index.html`: page structure
 - `style.css`: layout and colors
-- `main.js`: materials, simulation, rendering and controls
+- `main.js`: materials, palettes, simulation, rendering and controls
