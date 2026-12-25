@@ -112,6 +112,15 @@ button[aria-pressed="true"] {
   outline-offset: 2px;
 }
 
+button[hidden] {
+  display: none;
+}
+
+.icon-button {
+  width: 40px;
+  padding: 0;
+}
+
 .swatch {
   width: 14px;
   height: 14px;

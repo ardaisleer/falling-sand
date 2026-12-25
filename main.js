@@ -113,61 +113,38 @@ let selectedPalette = 0;
 
 // --- Grid ------------------------------------------------------------------
 
-// The grid always has about this many cells. Its shape follows the window.
+// The grid is created once and never changes. It has the shape of the screen, so
+// it fits exactly in fullscreen. In other windows the picture is only scaled.
 const TARGET_CELLS = 480 * 270;
-const MAX_CELLS = 131072;
-const MAX_SIDE = 1024;
-let WIDTH = 0;
-let HEIGHT = 0;
-let CELL_COUNT = 0;
+
+function getScreenRatio() {
+  const longSide = Math.max(screen.width, screen.height);
+  const shortSide = Math.min(screen.width, screen.height);
+  // Some phones report the same width and height no matter how they are held.
+  const isPortrait = screen.orientation
+    ? screen.orientation.type.startsWith("portrait")
+    : screen.height > screen.width;
+  return isPortrait ? shortSide / longSide : longSide / shortSide;
+}
+
+const WIDTH = Math.round(Math.sqrt(TARGET_CELLS * getScreenRatio()));
+const HEIGHT = Math.round(TARGET_CELLS / WIDTH);
+const CELL_COUNT = WIDTH * HEIGHT;
 
 // One entry per cell, stored row by row: index = y * WIDTH + x.
-const cells = new Uint8Array(MAX_CELLS); // Material index.
-const colorIndex = new Uint16Array(MAX_CELLS); // Position in colorTable.
-const heat = new Float32Array(MAX_CELLS); // How brightly a grain glows, 0 to 1.
-const velocityX = new Float32Array(MAX_CELLS); // Cells per step.
-const velocityY = new Float32Array(MAX_CELLS);
-const moved = new Uint8Array(MAX_CELLS); // 1 if the particle had its turn this step.
+const cells = new Uint8Array(CELL_COUNT); // Material index.
+const colorIndex = new Uint16Array(CELL_COUNT); // Position in colorTable.
+const heat = new Float32Array(CELL_COUNT); // 1 for falling grains, 0 once cooled down.
+const velocityX = new Float32Array(CELL_COUNT); // Cells per step.
+const velocityY = new Float32Array(CELL_COUNT);
+const moved = new Uint8Array(CELL_COUNT); // 1 if the particle had its turn this step.
 
 // The grid is split into chunks, and chunks where nothing happens are skipped.
 const CHUNK_SIZE = 16;
-let CHUNKS_X = 0;
-let CHUNKS_Y = 0;
-let awake = new Uint8Array(0); // Chunks to update this step.
-let awakeNext = new Uint8Array(0); // Chunks to update next step.
-
-// Fits the grid to the window. Existing content stays at the bottom center.
-function resizeGrid() {
-  const ratio = Math.min(Math.max(window.innerWidth / window.innerHeight, 0.25), 4);
-  // Tiny changes only stretch the picture a little, which nobody can see.
-  if (WIDTH > 0 && Math.abs(ratio / (WIDTH / HEIGHT) - 1) < 0.02) return;
-
-  const oldWidth = WIDTH;
-  const oldHeight = HEIGHT;
-  WIDTH = Math.round(Math.sqrt(TARGET_CELLS * ratio));
-  HEIGHT = Math.round(TARGET_CELLS / WIDTH);
-  CELL_COUNT = WIDTH * HEIGHT;
-  CHUNKS_X = Math.ceil(WIDTH / CHUNK_SIZE);
-  CHUNKS_Y = Math.ceil(HEIGHT / CHUNK_SIZE);
-  awake = new Uint8Array(CHUNKS_X * CHUNKS_Y);
-  awakeNext = new Uint8Array(CHUNKS_X * CHUNKS_Y).fill(1);
-
-  const shiftX = Math.floor((WIDTH - oldWidth) / 2);
-  const shiftY = HEIGHT - oldHeight;
-  for (const array of [cells, colorIndex, heat, velocityX, velocityY]) {
-    const old = array.slice(0, oldWidth * oldHeight);
-    array.fill(0);
-    for (let y = Math.max(shiftY, 0); y < HEIGHT; y++) {
-      for (let x = Math.max(shiftX, 0); x < Math.min(oldWidth + shiftX, WIDTH); x++) {
-        array[y * WIDTH + x] = old[(y - shiftY) * oldWidth + x - shiftX];
-      }
-    }
-  }
-  waveHeight.fill(0);
-  waveSpeed.fill(0);
-  twinkles.length = 0;
-  resizeImages();
-}
+const CHUNKS_X = Math.ceil(WIDTH / CHUNK_SIZE);
+const CHUNKS_Y = Math.ceil(HEIGHT / CHUNK_SIZE);
+let awake = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks to update this step.
+let awakeNext = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks to update next step.
 
 function isInside(x, y) {
   return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
@@ -452,7 +429,7 @@ function distanceToDrop(density, x, y, side) {
 // Pressure: pushes liquid out of an open side, faster the higher the liquid
 // stands. The particles are taken from the surface further back, because that is
 // where the level drops. This makes tall columns collapse and pools level out.
-const pressingColumns = new Uint16Array(MAX_SIDE);
+const pressingColumns = new Uint16Array(WIDTH);
 
 function pushSideways(x, y, side, material) {
   const density = material.density;
@@ -575,8 +552,8 @@ function step() {
 
 // Waves on liquid surfaces: one height and one speed per column, which pull on
 // their neighbors like a row of springs. They only change how liquid is drawn.
-const waveHeight = new Float32Array(MAX_SIDE);
-const waveSpeed = new Float32Array(MAX_SIDE);
+const waveHeight = new Float32Array(WIDTH);
+const waveSpeed = new Float32Array(WIDTH);
 const MAX_WAVE = 2.5;
 let waveTime = 0;
 
@@ -612,7 +589,7 @@ let autoSteps = 0;
 let isDraining = false;
 let drainSpeed = 0; // Grows from 0 to 1, so draining starts gently.
 let stepsSinceDrained = 0;
-const drainOffset = new Float32Array(MAX_SIDE); // Pending movement per column.
+const drainOffset = new Float32Array(WIDTH); // Pending movement per column.
 
 function updateAuto() {
   autoSteps++;
@@ -690,68 +667,84 @@ function lowerColumn(x) {
 
 // The grid is drawn into this small image, which is then scaled up smoothly.
 const gridCanvas = document.createElement("canvas");
+gridCanvas.width = WIDTH;
+gridCanvas.height = HEIGHT;
 const gridContext = gridCanvas.getContext("2d");
-let image = null;
-let pixels = null;
-const background = new Uint8Array(MAX_CELLS * 3);
+const image = gridContext.createImageData(WIDTH, HEIGHT);
+image.data.fill(255);
+const imageBytes = new Uint8Array(image.data.buffer); // Faster, does not clamp.
+
+// A vertical gradient. A little noise hides the steps between dark colors.
 const BACKGROUND_TOP = [13, 15, 29];
 const BACKGROUND_BOTTOM = [6, 7, 15];
+const background = new Uint8Array(CELL_COUNT * 3);
+for (let i = 0; i < background.length; i++) {
+  const channel = i % 3;
+  const blend = i / background.length;
+  background[i] = mix(BACKGROUND_TOP[channel], BACKGROUND_BOTTOM[channel], blend) + Math.random();
+}
 
-// Light is collected in an even smaller image, blurred and added on top.
+// Colors without light: red, green and blue for each cell. They stay from frame
+// to frame, because trails fade out slowly.
+const pixels = Uint8ClampedArray.from(background);
+
+// Light is collected in an even smaller image, blurred and added on top. It has
+// a margin around the grid, so the glow does not end at the edge of the picture.
 const LIGHT_SCALE = 4; // Grid cells per light cell.
+const LIGHT_MARGIN = 12; // Light cells.
+const lightWidth = Math.ceil(WIDTH / LIGHT_SCALE) + LIGHT_MARGIN * 2;
+const lightHeight = Math.ceil(HEIGHT / LIGHT_SCALE) + LIGHT_MARGIN * 2;
 const lightCanvas = document.createElement("canvas");
+lightCanvas.width = lightWidth;
+lightCanvas.height = lightHeight;
 const lightContext = lightCanvas.getContext("2d");
-let lightImage = null;
-let lightWidth = 0;
-let lightHeight = 0;
-let light = null; // Red, green and blue for each light cell.
-let lightInput = null; // Light collected in the current frame.
-let lightPulses = null; // Fading light from grains that fell into liquid.
-let lightWide = null; // Work space for the blur.
-let lightSpare = null;
+const lightImage = lightContext.createImageData(lightWidth, lightHeight);
+lightImage.data.fill(255);
 
-function resizeImages() {
-  gridCanvas.width = WIDTH;
-  gridCanvas.height = HEIGHT;
-  image = gridContext.createImageData(WIDTH, HEIGHT);
-  pixels = image.data.fill(255);
-  for (let i = 0; i < CELL_COUNT * 3; i++) {
-    // A vertical gradient. A little noise hides the steps between dark colors.
-    const channel = i % 3;
-    const color = mix(BACKGROUND_TOP[channel], BACKGROUND_BOTTOM[channel], i / (CELL_COUNT * 3));
-    background[i] = color + Math.random();
-    pixels[((i / 3) | 0) * 4 + channel] = background[i];
-  }
+// Red, green and blue for each light cell.
+const lightSize = lightWidth * lightHeight * 3;
+const lightInput = new Float32Array(lightSize); // Collected in the current frame.
+const lightPulses = new Float32Array(lightSize); // Fading light from grains that hit liquid.
+const restingLight = new Float32Array(lightSize); // Sum of the settled grain colors.
+const restingCount = new Uint8Array(lightWidth * lightHeight); // Number of settled grains.
+const light = new Float32Array(lightSize); // Follows the input with a delay.
+const lightCore = new Float32Array(lightSize); // Slightly blurred.
+const lightHalo = new Float32Array(lightSize); // Strongly blurred.
+const lightSpare = new Float32Array(lightSize);
+const lightFinal = new Float32Array(lightSize); // Ready to be added, 0 to 255.
 
-  lightWidth = Math.ceil(WIDTH / LIGHT_SCALE);
-  lightHeight = Math.ceil(HEIGHT / LIGHT_SCALE);
-  lightCanvas.width = lightWidth;
-  lightCanvas.height = lightHeight;
-  lightImage = lightContext.createImageData(lightWidth, lightHeight);
-  lightImage.data.fill(255);
-  const size = lightWidth * lightHeight * 3;
-  light = new Float32Array(size);
-  lightInput = new Float32Array(size);
-  lightPulses = new Float32Array(size);
-  lightWide = new Float32Array(size);
-  lightSpare = new Float32Array(size);
+function getLightCell(x, y) {
+  return (((y / LIGHT_SCALE) | 0) + LIGHT_MARGIN) * lightWidth +
+    ((x / LIGHT_SCALE) | 0) + LIGHT_MARGIN;
 }
 
 function addLight(target, x, y, color, amount) {
-  const index = (((y / LIGHT_SCALE) | 0) * lightWidth + ((x / LIGHT_SCALE) | 0)) * 3;
+  const index = getLightCell(x, y) * 3;
   target[index] += colorTable[color] * amount;
   target[index + 1] += colorTable[color + 1] * amount;
   target[index + 2] += colorTable[color + 2] * amount;
 }
 
-const blurredRows = new Float32Array(MAX_CELLS);
-const liquidAmount = new Float32Array(MAX_CELLS); // Blurred, 0 to 1.
-let depthAbove = new Float32Array(MAX_SIDE);
-let depthHere = new Float32Array(MAX_SIDE);
+function addRestingLight(x, y, color) {
+  const cell = getLightCell(x, y);
+  restingCount[cell]++;
+  restingLight[cell * 3] += colorTable[color];
+  restingLight[cell * 3 + 1] += colorTable[color + 1];
+  restingLight[cell * 3 + 2] += colorTable[color + 2];
+}
+
+const blurredRows = new Float32Array(CELL_COUNT);
+const liquidAmount = new Float32Array(CELL_COUNT); // Blurred, 0 to 1.
+let depthAbove = new Float32Array(WIDTH);
+let depthHere = new Float32Array(WIDTH);
 
 // Blurs the liquid cells, which turns separate particles into one soft shape.
 // Weights are 1-4-6-4-1, first along rows and then along columns.
 function blurLiquid() {
+  if (!MATERIALS.some((material, id) => material.liquid && cells.includes(id))) {
+    liquidAmount.fill(0);
+    return;
+  }
   for (let y = 0; y < HEIGHT; y++) {
     const row = y * WIDTH;
     let a = IS_LIQUID[cells[row]];
@@ -811,7 +804,7 @@ function wavyLiquidAmount(x, y) {
 }
 
 let hasGrains = false; // True if the last image contained glowing grains.
-const SETTLED_BRIGHTNESS = 0.7;
+const SETTLED_BRIGHTNESS = 0.8;
 const TRAIL = 0.8; // How much of a light trail is left after one step.
 
 // Colors every cell and collects the light. "steps" is the time since the last
@@ -820,6 +813,8 @@ function renderGrid(steps) {
   blurLiquid();
   depthAbove.fill(0);
   lightInput.fill(0);
+  restingLight.fill(0);
+  restingCount.fill(0);
   const trail = Math.pow(TRAIL, steps);
   const liquidTrail = Math.pow(0.5, steps);
   const simulatedSteps = paused ? 0 : steps; // Glowing stops while paused.
@@ -830,7 +825,7 @@ function renderGrid(steps) {
   for (let y = 0; y < HEIGHT; y++) {
     for (let x = 0; x < WIDTH; x++) {
       const index = y * WIDTH + x;
-      const pixel = index * 4;
+      const pixel = index * 3;
       let id = cells[index];
 
       if (id !== EMPTY && IS_LIQUID[id] === 0) {
@@ -894,11 +889,11 @@ function renderGrid(steps) {
   }
 
   drawTwinkles(simulatedSteps);
-  gridContext.putImageData(image, 0, 0);
-  drawLight(steps);
+  updateLight(steps);
+  combineImage();
 }
 
-// Draws one glowing grain: bright while it falls, dimmer once it has settled.
+// Draws one glowing grain: bright while it falls, softer once it has settled.
 function drawGrain(x, y, index, cooling, heating) {
   const speed = velocityY[index];
   let warmth = heat[index];
@@ -909,7 +904,15 @@ function drawGrain(x, y, index, cooling, heating) {
   heat[index] = warmth;
 
   const color = colorIndex[index] * 3;
-  const pixel = index * 4;
+  const pixel = index * 3;
+  if (!isFalling) addRestingLight(x, y, color);
+  if (warmth === 0) {
+    // Most grains have cooled down completely and need no further work.
+    pixels[pixel] = colorTable[color] * SETTLED_BRIGHTNESS;
+    pixels[pixel + 1] = colorTable[color + 1] * SETTLED_BRIGHTNESS;
+    pixels[pixel + 2] = colorTable[color + 2] * SETTLED_BRIGHTNESS;
+    return;
+  }
   const brightness = SETTLED_BRIGHTNESS + (1 - SETTLED_BRIGHTNESS) * warmth;
   const white = 35 * warmth * warmth;
   const red = colorTable[color] * brightness + white;
@@ -918,8 +921,7 @@ function drawGrain(x, y, index, cooling, heating) {
   pixels[pixel] = red;
   pixels[pixel + 1] = green;
   pixels[pixel + 2] = blue;
-  addLight(lightInput, x, y, color, 0.003 + warmth * warmth * (isFalling ? 0.3 : 0.02));
-
+  addLight(lightInput, x, y, color, (isFalling ? 0.6 : 0.05) * warmth * warmth);
   if (isFalling) drawTrail(x, y, index, red * 0.85, green * 0.85, blue * 0.85);
 }
 
@@ -935,7 +937,7 @@ function drawTrail(x, y, index, red, green, blue) {
     const trailIndex = (y - i) * WIDTH + trailX;
     if (cells[trailIndex] !== EMPTY) return;
     const strength = 1 - i / (length + 1);
-    const pixel = trailIndex * 4;
+    const pixel = trailIndex * 3;
     pixels[pixel] = Math.max(pixels[pixel], red * strength);
     pixels[pixel + 1] = Math.max(pixels[pixel + 1], green * strength);
     pixels[pixel + 2] = Math.max(pixels[pixel + 2], blue * strength);
@@ -965,66 +967,115 @@ function drawTwinkles(steps) {
     const color = colorIndex[index] * 3;
     for (let channel = 0; channel < 3; channel++) {
       const bright = colorTable[color + channel] * 0.6 + 102;
-      pixels[index * 4 + channel] = mix(pixels[index * 4 + channel], bright, strength);
+      pixels[index * 3 + channel] = mix(pixels[index * 3 + channel], bright, strength);
     }
-    addLight(lightInput, index % WIDTH, (index / WIDTH) | 0, color, strength * 0.25);
+    addLight(lightInput, index % WIDTH, (index / WIDTH) | 0, color, strength * 0.3);
   }
 }
 
 // One blur pass over rows or columns. "stride" is the distance between samples
-// in light cells: larger strides reach further at the same cost.
+// in light cells: larger strides reach further at the same cost. The margin
+// stays dark at its outer edge, so cells without neighbors are skipped.
 function blurLight(source, target, stride, alongRows) {
-  for (let y = 0; y < lightHeight; y++) {
-    for (let x = 0; x < lightWidth; x++) {
-      const index = (y * lightWidth + x) * 3;
-      let before = index;
-      let after = index;
-      if (alongRows) {
-        before = (y * lightWidth + Math.max(x - stride, 0)) * 3;
-        after = (y * lightWidth + Math.min(x + stride, lightWidth - 1)) * 3;
-      } else {
-        before = (Math.max(y - stride, 0) * lightWidth + x) * 3;
-        after = (Math.min(y + stride, lightHeight - 1) * lightWidth + x) * 3;
-      }
-      for (let channel = 0; channel < 3; channel++) {
-        target[index + channel] = source[index + channel] * 0.5 +
-          (source[before + channel] + source[after + channel]) * 0.25;
-      }
-    }
+  const offset = (alongRows ? stride : stride * lightWidth) * 3;
+  target.fill(0);
+  for (let i = offset; i < lightSize - offset; i++) {
+    target[i] = source[i] * 0.5 + (source[i - offset] + source[i + offset]) * 0.25;
   }
 }
 
-function drawLight(steps) {
+// Settled grains give off a permanent light. It depends on the average color of
+// a light cell and only a little on the number of grains, so a thin layer glows
+// too and a big pile does not get brighter and brighter.
+const RESTING_GLOW = 0.75;
+
+function updateLight(steps) {
+  for (let cell = 0; cell < restingCount.length; cell++) {
+    const count = restingCount[cell];
+    if (count === 0) continue;
+    const coverage = Math.sqrt(count) / LIGHT_SCALE; // 1 for a full light cell.
+    const amount = (coverage * RESTING_GLOW) / count;
+    for (let i = cell * 3; i < cell * 3 + 3; i++) lightInput[i] += restingLight[i] * amount;
+  }
+
   // Light follows its sources with a delay, so it never flickers.
   const follow = 1 - Math.pow(0.84, steps);
   const fade = Math.pow(0.95, steps);
-  for (let i = 0; i < light.length; i++) {
+  for (let i = 0; i < lightSize; i++) {
     light[i] += (lightInput[i] + lightPulses[i] - light[i]) * follow;
     lightPulses[i] *= fade;
   }
 
   // A small blur gives a bright core and a wide one a soft halo around it.
   blurLight(light, lightSpare, 1, true);
-  blurLight(lightSpare, lightWide, 1, false);
-  const data = lightImage.data;
-  for (let i = 0; i < light.length; i++) lightInput[i] = lightWide[i];
+  blurLight(lightSpare, lightCore, 1, false);
+  lightHalo.set(lightCore);
   for (const stride of [1, 2, 3, 5]) {
-    blurLight(lightWide, lightSpare, stride, true);
-    blurLight(lightSpare, lightWide, stride, false);
+    blurLight(lightHalo, lightSpare, stride, true);
+    blurLight(lightSpare, lightHalo, stride, false);
   }
-  for (let i = 0, pixel = 0; i < light.length; i += 3, pixel += 4) {
-    const red = lightInput[i] * 0.7 + lightWide[i] * 1.3;
-    const green = lightInput[i + 1] * 0.7 + lightWide[i + 1] * 1.3;
-    const blue = lightInput[i + 2] * 0.7 + lightWide[i + 2] * 1.3;
+
+  const data = lightImage.data;
+  for (let i = 0, pixel = 0; i < lightSize; i += 3, pixel += 4) {
+    const red = lightCore[i] * 0.7 + lightHalo[i] * 1.3;
+    const green = lightCore[i + 1] * 0.7 + lightHalo[i + 1] * 1.3;
+    const blue = lightCore[i + 2] * 0.7 + lightHalo[i + 2] * 1.3;
     // Compresses strong light by its brightest channel, which keeps its color.
     const strength = 190 / (Math.max(red, green, blue) + 120);
-    data[pixel] = red * strength;
-    data[pixel + 1] = green * strength;
-    data[pixel + 2] = blue * strength;
+    data[pixel] = lightFinal[i] = red * strength;
+    data[pixel + 1] = lightFinal[i + 1] = green * strength;
+    data[pixel + 2] = lightFinal[i + 2] = blue * strength;
   }
   lightContext.putImageData(lightImage, 0, 0);
-  gridContext.globalCompositeOperation = "screen"; // Adds light without clipping.
-  gridContext.drawImage(lightCanvas, 0, 0, lightWidth * LIGHT_SCALE, lightHeight * LIGHT_SCALE);
+}
+
+// How much of the light reaches a cell. Grains and solids take less, because
+// blurred light on top of them would wash out the color bands.
+const LIGHT_ON_GRAINS = 0.22;
+const lightReceived = Float32Array.from(MATERIALS, (material, id) =>
+  (id === EMPTY || material.liquid ? 1 : LIGHT_ON_GRAINS));
+
+// For each column: the light cell to the left and the position between it and
+// the next one. Blending them scales the light up smoothly.
+const lightColumn = new Uint16Array(WIDTH);
+const lightBlend = new Float32Array(WIDTH);
+for (let x = 0; x < WIDTH; x++) {
+  const position = (x + 0.5) / LIGHT_SCALE - 0.5 + LIGHT_MARGIN;
+  lightColumn[x] = position | 0;
+  lightBlend[x] = position - lightColumn[x];
+}
+const lightRow = new Float32Array(lightWidth * 3);
+const COLOR_SCALE = 1 / 255; // Turns 0 to 255 into 0 to 1.
+
+// Adds the light to the colors and writes the result into the final image.
+function combineImage() {
+  for (let y = 0; y < HEIGHT; y++) {
+    const position = (y + 0.5) / LIGHT_SCALE - 0.5 + LIGHT_MARGIN;
+    const above = (position | 0) * lightWidth * 3;
+    const below = above + lightWidth * 3;
+    const rowBlend = position - (position | 0);
+    for (let i = 0; i < lightRow.length; i++) {
+      lightRow[i] = mix(lightFinal[above + i], lightFinal[below + i], rowBlend);
+    }
+
+    for (let x = 0; x < WIDTH; x++) {
+      const index = y * WIDTH + x;
+      const amount = lightReceived[cells[index]];
+      const left = lightColumn[x] * 3;
+      const blend = lightBlend[x];
+      const red = pixels[index * 3];
+      const green = pixels[index * 3 + 1];
+      const blue = pixels[index * 3 + 2];
+      const addedRed = mix(lightRow[left], lightRow[left + 3], blend) * amount;
+      const addedGreen = mix(lightRow[left + 1], lightRow[left + 4], blend) * amount;
+      const addedBlue = mix(lightRow[left + 2], lightRow[left + 5], blend) * amount;
+      // The brighter the color, the less light is added, so nothing clips.
+      imageBytes[index * 4] = red + addedRed * (1 - red * COLOR_SCALE);
+      imageBytes[index * 4 + 1] = green + addedGreen * (1 - green * COLOR_SCALE);
+      imageBytes[index * 4 + 2] = blue + addedBlue * (1 - blue * COLOR_SCALE);
+    }
+  }
+  gridContext.putImageData(image, 0, 0);
 }
 
 // --- Rendering: image to screen --------------------------------------------
@@ -1032,24 +1083,62 @@ function drawLight(steps) {
 const canvas = document.getElementById("canvas");
 const context = canvas.getContext("2d", { alpha: false });
 
-// Match the canvas to the screen pixels, so scaling and outline stay smooth.
-function resizeCanvas() {
+// Position of the picture on the canvas, in canvas pixels.
+const view = { x: 0, y: 0, width: 0, height: 0, scale: 1 };
+
+// Fits the picture into the window: as large as possible, centered, and with
+// its proportions unchanged. Runs before every frame, so the canvas is always
+// redrawn right after its size has changed. The grid itself is never touched.
+function updateView() {
   const pixelRatio = Math.min(window.devicePixelRatio, 2);
-  canvas.width = Math.max(1, Math.round(window.innerWidth * pixelRatio));
-  canvas.height = Math.max(1, Math.round(window.innerHeight * pixelRatio));
+  const width = Math.max(1, Math.round(canvas.clientWidth * pixelRatio));
+  const height = Math.max(1, Math.round(canvas.clientHeight * pixelRatio));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  view.scale = Math.min(width / WIDTH, height / HEIGHT);
+  view.width = WIDTH * view.scale;
+  view.height = HEIGHT * view.scale;
+  view.x = (width - view.width) / 2;
+  view.y = (height - view.height) / 2;
 }
 
 function drawScreen() {
-  context.drawImage(gridCanvas, 0, 0, canvas.width, canvas.height);
-  if (cursor && (!isIdle || drawingPointer !== null)) drawBrushOutline();
+  updateView();
+  if (view.x >= 1 || view.y >= 1) drawSurroundings();
+  context.drawImage(gridCanvas, view.x, view.y, view.width, view.height);
+  if (cursor && isInside(Math.floor(cursor.x), Math.floor(cursor.y)) &&
+    (!isIdle || drawingPointer !== null)) drawBrushOutline();
+}
+
+// Fills the space around the picture with the same background and lets the glow
+// fade out into it.
+function drawSurroundings() {
+  const gradient = context.createLinearGradient(0, view.y, 0, view.y + view.height);
+  gradient.addColorStop(0, `rgb(${BACKGROUND_TOP.join(", ")})`);
+  gradient.addColorStop(1, `rgb(${BACKGROUND_BOTTOM.join(", ")})`);
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, canvas.width, canvas.height);
+
+  context.save();
+  context.beginPath();
+  context.rect(0, 0, canvas.width, canvas.height);
+  context.rect(view.x, view.y, view.width, view.height);
+  context.clip("evenodd"); // Everything except the picture.
+  context.globalCompositeOperation = "screen";
+  const cellSize = LIGHT_SCALE * view.scale;
+  context.drawImage(lightCanvas,
+    view.x - LIGHT_MARGIN * cellSize, view.y - LIGHT_MARGIN * cellSize,
+    lightWidth * cellSize, lightHeight * cellSize);
+  context.restore();
 }
 
 function drawBrushOutline() {
-  const scaleX = canvas.width / WIDTH;
-  const scaleY = canvas.height / HEIGHT;
-  const radius = Math.max((brushSize / 2) * scaleX, 4);
+  const radius = Math.max((brushSize / 2) * view.scale, 4);
   context.beginPath();
-  context.arc(cursor.x * scaleX, cursor.y * scaleY, radius, 0, Math.PI * 2);
+  context.arc(view.x + cursor.x * view.scale, view.y + cursor.y * view.scale,
+    radius, 0, Math.PI * 2);
   // A dark line under a light one is visible on every material.
   context.lineWidth = 3;
   context.strokeStyle = "rgba(0, 0, 0, 0.25)";
@@ -1129,12 +1218,14 @@ function pour() {
   pourPhase = (pourPhase + 1 / (COLOR_CYCLE * 60)) % 1;
 }
 
+// Converts window coordinates to cells. Measuring the canvas each time keeps this
+// exact at every window size and zoom level.
 function pointerToCell(event) {
+  updateView();
   const bounds = canvas.getBoundingClientRect();
-  return {
-    x: ((event.clientX - bounds.left) / bounds.width) * WIDTH,
-    y: ((event.clientY - bounds.top) / bounds.height) * HEIGHT,
-  };
+  const canvasX = ((event.clientX - bounds.left) / bounds.width) * canvas.width;
+  const canvasY = ((event.clientY - bounds.top) / bounds.height) * canvas.height;
+  return { x: (canvasX - view.x) / view.scale, y: (canvasY - view.y) / view.scale };
 }
 
 // Pointer events cover mouse, touch and pen.
@@ -1155,7 +1246,12 @@ canvas.addEventListener("pointermove", (event) => {
 
 // Fires on release and on cancel, because both end the pointer capture.
 canvas.addEventListener("lostpointercapture", (event) => {
-  if (event.pointerId === drawingPointer) drawingPointer = null;
+  if (event.pointerId !== drawingPointer) return;
+  drawingPointer = null;
+  // Hide the outline if the pointer is gone: fingers do not hover, and a mouse
+  // may have been released outside the canvas.
+  const isOverCanvas = document.elementFromPoint(event.clientX, event.clientY) === canvas;
+  if (event.pointerType === "touch" || !isOverCanvas) cursor = null;
 });
 
 canvas.addEventListener("pointerleave", () => {
@@ -1170,6 +1266,7 @@ const brushValue = document.getElementById("brush-value");
 const pauseButton = document.getElementById("pause");
 const clearButton = document.getElementById("clear");
 const autoButton = document.getElementById("auto");
+const fullscreenButton = document.getElementById("fullscreen");
 const paletteButtons = document.getElementById("palettes");
 const paletteName = document.getElementById("palette-name");
 const fpsCounter = document.getElementById("fps");
@@ -1255,6 +1352,20 @@ window.addEventListener("keydown", (event) => {
   if (event.key.toLowerCase() === "f") fpsCounter.hidden = !fpsCounter.hidden;
 });
 
+// Hidden where the browser does not allow it, for example on iPhones.
+fullscreenButton.hidden = !document.fullscreenEnabled;
+fullscreenButton.addEventListener("click", () => {
+  const change = document.fullscreenElement
+    ? document.exitFullscreen()
+    : document.documentElement.requestFullscreen();
+  change.catch(() => {}); // The browser may refuse. Nothing else depends on it.
+});
+document.addEventListener("fullscreenchange", () => {
+  const label = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+  fullscreenButton.title = label;
+  fullscreenButton.setAttribute("aria-label", label);
+});
+
 // The toolbar and the cursor fade out when nobody uses them.
 const IDLE_DELAY = 3000; // Milliseconds.
 let isIdle = false;
@@ -1275,16 +1386,6 @@ for (const type of ["pointermove", "pointerdown", "keydown", "focusin"]) {
   window.addEventListener(type, showControls);
 }
 showControls();
-
-// Resizing the grid waits until the window has stopped changing.
-let resizeTimer = 0;
-window.addEventListener("resize", () => {
-  resizeCanvas();
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(resizeGrid, 200);
-});
-resizeCanvas();
-resizeGrid();
 
 // --- Main loop -------------------------------------------------------------
 

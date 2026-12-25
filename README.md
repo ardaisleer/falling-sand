@@ -19,6 +19,7 @@ Double-click `index.html`.
 | Auto | Let a few streams pour by themselves. When the sand gets close to the top, it drains through the floor and starts again. |
 | Pause / Resume | Stop and restart the simulation. You can still draw while it is paused. |
 | Clear | Empty the screen. |
+| Corners icon | Enter or leave fullscreen. |
 | F key | Show or hide the FPS counter. |
 
 The toolbar fades out after three seconds without input. Move the mouse, touch
@@ -26,10 +27,13 @@ the screen or press a key to bring it back.
 
 ## How it works
 
-The world is a grid of about 130,000 cells that takes the shape of the window
-(480x270 on a 16:9 screen). Each cell holds one material, and all cell data is
-stored in typed arrays. When the window changes shape, the grid does too, and
-its content stays at the bottom center.
+The world is a grid of about 130,000 cells. It is created once, in the shape of
+the screen (480x270 on a 16:9 screen), and never changes after that. Each cell
+holds one material, and all cell data is stored in typed arrays.
+
+Resizing the window only scales the picture. It keeps its proportions and stays
+centered, and the space around it is filled with the same background. In
+fullscreen the picture fills the whole screen.
 
 ### Physics
 
@@ -57,10 +61,13 @@ skipped until something moves in or next to them.
 - While you pour, the color moves slowly through the palette and back. Each grain
   keeps the color it was poured with, which creates the layers.
 - Each grain has a heat value. It is high while the grain falls and fades after it
-  settles, so grains glow first and then cool down to a dimmer color.
-- `renderGrid()` colors one image with one pixel per cell and collects the light of
-  all grains in a much smaller image. `drawLight()` blurs that image and adds it on
+  settles, so grains shine first and then cool down to a soft, permanent glow.
+- `renderGrid()` colors every cell and collects the light of all grains in a much
+  smaller image. `updateLight()` blurs that light and `combineImage()` adds it on
   top. Light follows its sources with a short delay, so it never flickers.
+- Water and air receive all of the light, but grains only a part of it. This keeps
+  the color bands of big piles clear. `RESTING_GLOW` sets the strength of the glow
+  of settled sand.
 - Liquid cells are blurred into one soft shape. Ripples move its surface up and
   down when something falls in. They only change the picture, not the physics.
 
@@ -80,7 +87,7 @@ example, oil that floats on water, and snow:
 | `name` | Button label. |
 | `colors` | Two `[red, green, blue]` colors. Grains and solids get a random blend that stays with each particle. Liquids go from the first color at the surface to the second one deep down. Leave it out to use the selected palette. |
 | `density` | Particles push aside anything less dense. Empty space is 0, water 1, sand 2. |
-| `glow` | `true` makes particles shine while they fall and cool down after they settle. |
+| `glow` | `true` makes particles shine while they fall and keep a soft glow after they settle. |
 | `liquid` | `true` draws the material as one soft, continuous body. |
 | `spray` | How much the brush pours. Leave it out to draw a solid shape. |
 | `splash` | Optional. Chance (0 to 1) that a particle bounces after a hard landing. |
