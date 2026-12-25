@@ -5,7 +5,7 @@ CSS and JavaScript, with no libraries and no build step.
 
 ## Run it
 
-Double-click `index.html`.
+Double-click `index.html`. The browser needs WebGL 2, which all current browsers have.
 
 ## Controls
 
@@ -56,8 +56,17 @@ refreshes. In `step()`:
    - **Water** flows toward the nearest lower spot. If there is none it stays
      still, so a level surface does not jitter. Pressure pushes it out of open
      sides faster the higher it stands, so tall columns collapse quickly.
+   - Only particles that are `grounded`, with no gap below them down to the floor
+     or a wall, can carry others. Particles in mid-air never do, even if they
+     block each other, so nothing piles up in the air.
+   - Sand that falls into water pushes it aside, to the surface beside the sand.
+     Otherwise the water would climb up inside the falling sand.
 3. A particle moves by swapping places with a less dense cell. This is why sand
    sinks through water. Each particle takes one turn per step.
+
+After that, `levelPools()` evens out the surface of every moving pool by taking
+particles from its highest columns to its lowest ones. While you move the mouse,
+only a limited amount of water is poured per step.
 
 The grid is divided into chunks of 16x16 cells. Chunks where nothing happens are
 skipped until something moves in or next to them. In the other chunks, particles
@@ -70,19 +79,34 @@ simulation runs in slow motion instead of dropping frames.
   keeps the color it was poured with, which creates the layers.
 - Each grain has a heat value. It is high while the grain falls and fades after it
   settles, so grains shine first and then cool down to a soft, permanent glow.
-- The picture has two layers: the glow with the dark background, and the grid on top.
-- **Grid:** `renderGrid()` draws one pixel per cell, but only in chunks that have
-  changed. The result is scaled up without smoothing, so every grain has crisp
-  edges. Empty cells are transparent.
-- **Glow:** the light of all grains is collected in a much smaller image.
-  `updateLight()` blurs it, and it is drawn behind the grid. The grains themselves
-  are never blurred. Light follows its sources with a short delay, so it never
-  flickers. `RESTING_GLOW` sets the strength of the glow of settled sand.
-- **Liquids** give off no light. They are slightly transparent, so the glow of sand
-  under water shines through. Small gaps between their particles are closed, and a
-  thin bright line marks a calm surface. Ripples move the surface up and down when
-  something falls in. They only change the picture, not the physics.
+- `renderGrid()` draws one pixel per cell, but only in chunks that have changed. The
+  result is scaled up without smoothing, so every grain has crisp edges.
+- The light of all grains is collected in a much smaller image, and `updateLight()`
+  blurs it. The grains themselves are never blurred. Light follows its sources with
+  a short delay, so it never flickers. `RESTING_GLOW` sets the strength of the glow
+  of settled sand.
 - Blue is reserved for water. No sand palette uses it.
+
+### Water and WebGL
+
+The final picture is put together on the graphics card with WebGL 2, in this order:
+
+1. `BLUR_ROWS` and `BLUR_COLUMNS` measure how much liquid is around each cell. The
+   edge of the liquid is where this amount crosses a limit. This turns separate
+   particles into smooth surfaces, streams and drops. Only chunks that have changed
+   are measured again.
+2. `LIQUID_COLORS` calculates the colors inside: turquoise near the surface and
+   deeper blue below, with slowly moving light, rays, a soft sheen and the glow of
+   the sand. Falling water gets bright edges and moving streaks. Steps 1 and 2 are
+   smooth, so half the size of the grid is enough for them.
+3. `SCREEN` runs for every pixel of the screen. It cuts a sharp edge around the
+   liquid and combines it with the background, the glow and the grains. Grains are
+   drawn last, so they keep their full color under water.
+4. `BUBBLES` draws the bubbles that rise where sand falls in, and `OUTLINE` draws the
+   circle around the brush.
+
+Waves, ripples and bubbles are only drawn. They do not take part in the physics, so
+still water sleeps and costs almost no time.
 
 ## Add a material
 
@@ -98,10 +122,10 @@ example, oil that floats on water, and snow:
 | Property | Meaning |
 | --- | --- |
 | `name` | Button label. |
-| `colors` | Two `[red, green, blue]` colors. Grains and solids get a random blend that stays with each particle. Liquids use the first color for the thin surface line and the second one for the body. Leave it out to use the selected palette. |
+| `colors` | Two `[red, green, blue]` colors. Grains and solids get a random blend that stays with each particle. Liquids go from the first color near the surface to the second one deep down. Leave it out to use the selected palette. |
 | `density` | Particles push aside anything less dense. Empty space is 0, water 1, sand 2. |
 | `glow` | `true` makes particles shine while they fall and keep a soft glow after they settle. |
-| `liquid` | `true` draws the material as one continuous, slightly transparent body. |
+| `liquid` | `true` draws the material as one smooth body with moving light. |
 | `spray` | How much the brush pours. Leave it out to draw a solid shape. |
 | `splash` | Optional. Chance (0 to 1) that a particle bounces after a hard landing. |
 | `spread` | Liquids only. How far they can flow sideways per step, in units. |

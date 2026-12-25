@@ -8,11 +8,11 @@
 //   name     Button label.
 //   colors   Two colors to blend between, as [red, green, blue].
 //            Grains and solids: each particle gets its own random blend.
-//            Liquids: the first is the thin surface line, the second the body.
+//            Liquids: the first is near the surface, the second deep down.
 //            Leave out to use the selected palette instead.
 //   density  Particles push aside anything less dense than themselves.
 //   glow     true makes particles shine while they fall and cool down later.
-//   liquid   true draws the material as one continuous, slightly clear body.
+//   liquid   true draws the material as one smooth body with moving light.
 //   spray    Brush output. Leave out to draw a solid shape instead.
 //   splash   Chance (0 to 1) that a particle bounces after a hard landing.
 //   spread   Liquids only: how far they can flow sideways per step.
@@ -23,7 +23,7 @@ const MATERIALS = [
   { name: "Sand", density: 2, glow: true, spray: 0.7, splash: 0.2, update: updatePowder },
   {
     name: "Water",
-    colors: [[120, 205, 255], [14, 62, 190]],
+    colors: [[72, 216, 214], [12, 82, 178]],
     density: 1,
     liquid: true,
     spray: 1.6,
@@ -98,14 +98,11 @@ function setTableColor(row, position, from, to, blend, brightness = 1) {
   }
 }
 
-MATERIALS.forEach(({ colors, liquid }, id) => {
+MATERIALS.forEach(({ colors }, id) => {
   if (!colors) return;
   for (let i = 0; i < COLORS_PER_ROW; i++) {
     const blend = i / 255;
-    if (!liquid) setTableColor(id, i, colors[0], colors[1], blend);
-    // Liquids: the surface line comes first, then the body from top to bottom.
-    else if (i === 0) setTableColor(id, i, colors[0], colors[0], 0);
-    else setTableColor(id, i, colors[1], colors[1], 0, 1.15 - 0.4 * blend);
+    setTableColor(id, i, colors[0], colors[1], blend);
   }
 });
 
@@ -166,6 +163,7 @@ const colorIndex = new Uint16Array(CELL_COUNT); // Position in colorTable.
 const heat = new Float32Array(CELL_COUNT); // 1 for falling grains, 0 once cooled down.
 const velocityX = new Float32Array(CELL_COUNT); // Cells per step.
 const velocityY = new Float32Array(CELL_COUNT);
+const grounded = new Uint8Array(CELL_COUNT); // 1 if there is no gap below, down to the floor.
 const moved = new Uint8Array(CELL_COUNT); // 1 if the particle had its turn this step.
 
 // The grid is split into chunks, and chunks where nothing happens are skipped.
@@ -207,6 +205,7 @@ function setCell(x, y, id, colorPhase = 0) {
     ? (Math.random() + Math.random()) * 0.5 * COLORS_PER_ROW
     : (colorPhase + randomSpread() * 0.018 + 1) * COLORS_PER_ROW;
   cells[index] = id;
+  grounded[index] = 0;
   colorIndex[index] = row * COLORS_PER_ROW + (position & 255);
   heat[index] = glow ? 1 : 0;
   velocityX[index] = 0;
@@ -217,6 +216,7 @@ function setCell(x, y, id, colorPhase = 0) {
 function removeCell(x, y) {
   const index = y * WIDTH + x;
   cells[index] = EMPTY;
+  grounded[index] = 0;
   heat[index] = 0;
   velocityX[index] = 0;
   velocityY[index] = 0;
@@ -224,7 +224,8 @@ function removeCell(x, y) {
 }
 
 function clearGrid() {
-  for (const array of [cells, heat, velocityX, velocityY]) array.fill(0);
+  for (const array of [cells, grounded, heat, velocityX, velocityY]) array.fill(0);
+  bubbles.length = 0;
   awakeNext.fill(1);
 }
 
@@ -233,7 +234,6 @@ function clearGrid() {
 const GRAVITY = 0.15 * UNIT; // Speed gained per step.
 const MAX_SPEED = 5.5 * UNIT; // Cells per step.
 const SINK_SPEED = 2.4 * UNIT; // Top speed inside a liquid.
-const RESTING_SPEED = UNIT; // Anything falling slower still supports what is above it.
 const SPLASH_SPEED = 2.5 * UNIT; // Slowest landing that can splash.
 const ROLL_SPEED = 3 * UNIT; // Top speed on a slope.
 const ROLL_FRICTION = Math.pow(0.7, 1 / UNIT); // Speed left after rolling over a flat cell.
@@ -286,10 +286,49 @@ function move(x1, y1, x2, y2) {
   heat[to] = warmth;
   velocityX[to] = vx;
   velocityY[to] = vy;
+  // What is below both cells stays the same, unless the target was empty.
+  grounded[from] = cells[from] === EMPTY ? 0 : grounded[to];
+  grounded[to] = grounded[from];
   moved[from] = cells[from] === EMPTY ? 0 : 1;
   moved[to] = 1;
   wake(x1, y1);
   wake(x2, y2);
+}
+
+// Liquid that a falling grain has lifted out of a pool goes to the surface beside
+// the falling grains. Without this, every grain would lift it a little more, and it
+// would climb up inside a stream of sand.
+const PUSH_REACH = 80 * UNIT; // How far to look for an open column.
+const PUSH_LIMIT = 300000; // Most cells to look at in one step, to stay fast.
+let pushChecks = 0; // Cells looked at in this step.
+
+function pushOut(x, y, speed) {
+  if (pushChecks > PUSH_LIMIT) return;
+  const row = y * WIDTH;
+  const firstSide = randomSide();
+  let firstOpen = true;
+  let secondOpen = true;
+  for (let distance = 1; distance <= PUSH_REACH && (firstOpen || secondOpen); distance++) {
+    pushChecks += 2;
+    for (let side = -1; side <= 1; side += 2) {
+      if (side < 0 ? !firstOpen : !secondOpen) continue;
+      const nextX = x - side * firstSide * distance;
+      const id = nextX < 0 || nextX >= WIDTH ? -1 : cells[row + nextX];
+      if (id === EMPTY) {
+        let nextY = y;
+        while (nextY + 1 < HEIGHT && cells[(nextY + 1) * WIDTH + nextX] === EMPTY) nextY++;
+        move(x, y, nextX, nextY);
+        velocityX[nextY * WIDTH + nextX] = 0;
+        velocityY[nextY * WIDTH + nextX] = Math.min(speed, SPLASH_SPEED);
+        return;
+      }
+      // Walls stop it, and in a pool it can flow by itself.
+      if (id < 0 || IS_FIXED[id] !== 0 || (MATERIALS[id].liquid && grounded[row + nextX] !== 0)) {
+        if (side < 0) firstOpen = false;
+        else secondOpen = false;
+      }
+    }
+  }
 }
 
 // Moves a particle along a straight line and checks every cell on the way.
@@ -326,10 +365,12 @@ function travel(x, y, dx, dy) {
     if (cells[nextY * WIDTH + nextX] !== EMPTY) {
       // Swap with liquid cell by cell, so it is only pushed aside by one cell.
       if (currentX !== startX || currentY !== startY) move(startX, startY, currentX, currentY);
+      const isPool = grounded[nextY * WIDTH + nextX] !== 0;
       move(currentX, currentY, nextX, nextY);
+      if (dy > 0) pushOut(currentX, currentY, velocityY[nextY * WIDTH + nextX]);
       startX = nextX;
       startY = nextY;
-      liquidCells++;
+      if (isPool) liquidCells++; // Drops in the air do not slow it down.
     }
     currentX = nextX;
     currentY = nextY;
@@ -344,13 +385,24 @@ function travel(x, y, dx, dy) {
 
 // --- Movement rules --------------------------------------------------------
 
-// True if the particle rests on something that is not falling away itself.
-function isSupported(density, x, y) {
+// True if there is no gap below the particle, all the way down to the floor or a
+// wall. Being slow is not enough: particles that block each other in mid-air are
+// slow too, and they must not carry anything. Rows are updated from bottom to top,
+// so "grounded" is already known for the cell below.
+function isGrounded(x, y) {
   if (y === HEIGHT - 1) return true;
   const below = (y + 1) * WIDTH + x;
-  if (DENSITY[cells[below]] < density) return false;
-  if (IS_FIXED[cells[below]] || y + 2 === HEIGHT) return true;
-  return velocityY[below] < RESTING_SPEED && cells[below + WIDTH] !== EMPTY;
+  return cells[below] !== EMPTY && (IS_FIXED[cells[below]] !== 0 || grounded[below] !== 0);
+}
+
+// True if a particle rests on what is below it. Grains need something that does
+// not sink itself. Liquid also floats on grains that are still sinking through it.
+function isSupported(material, x, y) {
+  if (!isGrounded(x, y)) return false;
+  if (y === HEIGHT - 1) return true;
+  const below = (y + 1) * WIDTH + x;
+  if (DENSITY[cells[below]] < material.density) return false;
+  return material.liquid === true || velocityY[below] < UNIT;
 }
 
 // Free fall: accelerate, move along the velocity and react to what was hit.
@@ -368,6 +420,7 @@ function fall(x, y, material) {
     // Faster than anything can sink, so it has just come from the air.
     if (vy > SINK_SPEED + 2 * GRAVITY) {
       addRipple(x, 0.04 / UNIT_AREA);
+      if (material.glow && Math.random() < 0.05 / UNIT_AREA) addBubble(x, y);
       if (material.glow) addLight(lightPulses, x, y, colorIndex[y * WIDTH + x] * 3, 0.2 / UNIT_AREA);
     }
     vx *= 0.85;
@@ -376,18 +429,16 @@ function fall(x, y, material) {
   if (trip.blocked) {
     if (vy > 0 && !canEnter(density, x, y + 1)) {
       const below = (y + 1) * WIDTH + x;
-      if (isSupported(density, x, y)) {
+      if (isSupported(material, x, y)) {
         // Landed. Hard landings may splash, the rest keep some sideways speed.
         if (material.liquid && vy > SPLASH_SPEED) addRipple(x, 0.012 / UNIT_AREA);
         const splashes = vy > SPLASH_SPEED && Math.random() < material.splash;
         vx = splashes ? randomSpread() * vy * 0.3 : vx * 0.6 + randomSpread() * vy * 0.2;
         vy = splashes ? -vy * (0.1 + Math.random() * 0.2) : 0;
       } else {
-        // Caught up with a falling particle: pass speed on to it, but never stop
-        // completely, because that would cause a traffic jam in mid-air.
-        const speedBelow = velocityY[below];
-        velocityY[below] = Math.max(speedBelow, vy);
-        vy = Math.max(speedBelow, vy * 0.7);
+        // Caught up with a falling particle: both go on with the same speed.
+        vy = (vy + Math.max(velocityY[below], 0)) / 2;
+        velocityY[below] = vy;
       }
     } else {
       vx *= -0.3; // Bounced off something at the side or above.
@@ -398,6 +449,7 @@ function fall(x, y, material) {
   const end = y * WIDTH + x;
   velocityX[end] = vx;
   velocityY[end] = vy;
+  grounded[end] = isGrounded(x, y) ? 1 : 0;
   wake(x, y);
 }
 
@@ -415,10 +467,11 @@ function canSlip(density, x, y, side) {
 function updatePowder(x, y, material) {
   const density = material.density;
   const index = y * WIDTH + x;
-  if (velocityY[index] < 0 || !isSupported(density, x, y)) {
+  if (velocityY[index] < 0 || !isSupported(material, x, y)) {
     fall(x, y, material);
     return;
   }
+  grounded[index] = 1;
 
   let side = Math.sign(velocityX[index]);
   let speed = Math.abs(velocityX[index]);
@@ -458,6 +511,7 @@ function updatePowder(x, y, material) {
   const end = y * WIDTH + x;
   velocityX[end] = side * Math.max(speed - 0.05 * UNIT, 0);
   velocityY[end] = 0;
+  grounded[end] = isGrounded(x, y) ? 1 : 0;
   wake(x, y);
 }
 
@@ -484,7 +538,7 @@ function pushSideways(x, y, side, material) {
   const id = cells[y * WIDTH + x];
   const isPressing = (column, row) =>
     row >= 0 && cells[row * WIDTH + column] === id &&
-    velocityY[row * WIDTH + column] < RESTING_SPEED;
+    grounded[row * WIDTH + column] !== 0;
   let count = 0;
   let isFallingAbove = false;
   for (let column = x; isInside(column, y) && cells[y * WIDTH + column] === id; column -= side) {
@@ -515,10 +569,11 @@ function pushSideways(x, y, side, material) {
 function updateLiquid(x, y, material) {
   const density = material.density;
   const index = y * WIDTH + x;
-  if (velocityY[index] < 0 || !isSupported(density, x, y)) {
+  if (velocityY[index] < 0 || !isSupported(material, x, y)) {
     fall(x, y, material);
     return;
   }
+  grounded[index] = 1;
 
   const firstSide = randomSide();
   const pushedFirst = pushSideways(x, y, firstSide, material);
@@ -560,7 +615,122 @@ function updateLiquid(x, y, material) {
   const end = y * WIDTH + x;
   velocityX[end] = side * UNIT; // Carries it over an edge in a small arc.
   velocityY[end] = 0;
+  grounded[end] = isGrounded(x, y) ? 1 : 0;
   if (side !== 0) wake(x, y);
+}
+
+// --- Leveling pools --------------------------------------------------------
+
+// Single particles only flow to the next lower spot, so a wide pool would keep
+// long, flat steps for a long time. This moves particles from the highest columns
+// of a pool straight to its lowest ones, like pressure does in real liquids.
+const LEVEL_RATE = 0.05; // Part of the difference that is evened out per step.
+const poolSurface = new Uint16Array(WIDTH); // Row of the surface in each column.
+const checkedRow = new Int16Array(WIDTH); // Surface that was already leveled in this step.
+const highColumns = new Uint16Array(CELL_COUNT / 4);
+const lowColumns = new Uint16Array(CELL_COUNT / 4);
+
+function isRestingLiquid(x, y, id) {
+  return cells[y * WIDTH + x] === id && grounded[y * WIDTH + x] !== 0;
+}
+
+// Starts at every moving surface. Pools that are completely still are skipped.
+function levelPools() {
+  checkedRow.fill(-1);
+  for (let chunk = 0; chunk < awakeNext.length; chunk++) {
+    if (awakeNext[chunk] === 0) continue;
+    const left = (chunk % CHUNKS_X) * CHUNK_SIZE;
+    const top = ((chunk / CHUNKS_X) | 0) * CHUNK_SIZE;
+    const right = Math.min(left + CHUNK_SIZE, WIDTH);
+    const bottom = Math.min(top + CHUNK_SIZE, HEIGHT);
+    for (let x = left; x < right; x += 4) {
+      for (let y = Math.max(top, 1); y < bottom; y++) {
+        const id = cells[y * WIDTH + x];
+        if (IS_LIQUID[id] === 0 || cells[(y - 1) * WIDTH + x] !== EMPTY) continue;
+        if (!isRestingLiquid(x, y, id)) continue;
+        // Every pool only once per step. Its surface may have moved a little since.
+        if (checkedRow[x] < 0 || Math.abs(checkedRow[x] - y) > 4) levelPool(x, y, id);
+        break;
+      }
+    }
+  }
+}
+
+// Finds the surface in the next column of the same pool, or returns -1 at its end.
+function findSurface(x, y, id) {
+  if (x < 0 || x >= WIDTH) return -1;
+  if (isRestingLiquid(x, y, id)) {
+    while (y > 0 && isRestingLiquid(x, y - 1, id)) y--;
+    return y;
+  }
+  // Lower than its neighbor: look down through the air and falling drops.
+  while (y < HEIGHT && !isRestingLiquid(x, y, id)) {
+    if (cells[y * WIDTH + x] !== EMPTY && cells[y * WIDTH + x] !== id) return -1;
+    y++;
+  }
+  return y < HEIGHT ? y : -1;
+}
+
+function levelPool(startX, startY, id) {
+  let first = startX;
+  let last = startX;
+  poolSurface[startX] = startY;
+  for (const side of [-1, 1]) {
+    let x = startX;
+    let y = startY;
+    for (;;) {
+      const next = findSurface(x + side, y, id);
+      // Both columns must touch below the surface, or it is another pool.
+      if (next < 0 || (next > y && !isRestingLiquid(x, next, id))) break;
+      x += side;
+      y = next;
+      poolSurface[x] = y;
+    }
+    if (side < 0) first = x;
+    else last = x;
+  }
+
+  let sum = 0;
+  for (let x = first; x <= last; x++) {
+    sum += poolSurface[x];
+    checkedRow[x] = poolSurface[x];
+  }
+  const level = sum / (last - first + 1);
+
+  // Columns that are clearly too high or too low exchange particles. If only one
+  // kind exists, the other side is any column on the far side of the level.
+  let high = 0;
+  let low = 0;
+  for (let x = first; x <= last; x++) {
+    const difference = poolSurface[x] - level; // Positive if the column is too low.
+    if (Math.abs(difference) < 1) continue;
+    const count = randomRound(Math.max(Math.abs(difference) * LEVEL_RATE, 0.1));
+    for (let i = 0; i < count; i++) {
+      if (difference < 0) highColumns[high++] = x;
+      else lowColumns[low++] = x;
+    }
+  }
+  const moves = Math.max(high, low);
+  for (let i = 0; i < moves; i++) {
+    const from = pickColumn(highColumns, high, i, first, last, level, -1);
+    const to = pickColumn(lowColumns, low, i, first, last, level, 1);
+    if (from < 0 || to < 0 || poolSurface[to] - poolSurface[from] < 2) continue;
+    const target = poolSurface[to] - 1;
+    if (target < 0 || cells[target * WIDTH + to] !== EMPTY) continue;
+    move(from, poolSurface[from], to, target);
+    grounded[target * WIDTH + to] = 1;
+    poolSurface[from]++;
+    poolSurface[to]--;
+  }
+}
+
+function pickColumn(columns, count, position, first, last, level, side) {
+  if (position < count) return columns[position];
+  for (let tries = 0; tries < 8; tries++) {
+    const x = first + ((Math.random() * (last - first + 1)) | 0);
+    if ((poolSurface[x] - level) * side > 0) return x;
+  }
+  return -1;
 }
 
 // --- Simulation step -------------------------------------------------------
@@ -569,16 +739,16 @@ function updateLiquid(x, y, material) {
 // pushed aside, so it cannot move in any direction. This is the case for most
 // particles in a pool or a pile and saves running their movement rule.
 function isStuck(x, y, index) {
+  if (grounded[index] === 0) return false;
   if (velocityY[index] !== 0 || velocityX[index] !== 0) return false;
   const density = DENSITY[cells[index]];
   if (x > 0 && DENSITY[cells[index - 1]] < density) return false;
   if (x < WIDTH - 1 && DENSITY[cells[index + 1]] < density) return false;
-  if (y === HEIGHT - 1) return true;
-  const below = index + WIDTH;
-  return DENSITY[cells[below]] >= density && velocityY[below] < RESTING_SPEED;
+  return isSupported(MATERIALS[cells[index]], x, y);
 }
 
 function step() {
+  pushChecks = 0;
   [awake, awakeNext] = [awakeNext, awake];
   for (let i = 0; i < redraw.length; i++) redraw[i] |= awake[i];
   awakeNext.fill(0);
@@ -603,7 +773,7 @@ function step() {
         if (material.update) material.update(x, y, material);
       }
     }
-  }
+  }  levelPools();
 }
 
 // --- Ripples and auto mode -------------------------------------------------
@@ -679,11 +849,11 @@ function updateAuto() {
 // True if resting particles have reached the top and fill most of the screen.
 function isNearlyFull() {
   const topRow = Math.floor(HEIGHT * 0.14);
-  let resting = 0;
+  let count = 0;
   for (let index = topRow * WIDTH; index < (topRow + 1) * WIDTH; index++) {
-    if (IS_FIXED[cells[index]] === 0 && velocityY[index] < RESTING_SPEED) resting++;
+    if (grounded[index] !== 0 && velocityY[index] < UNIT) count++;
   }
-  if (resting < 8 * UNIT) return false;
+  if (count < 8 * UNIT) return false;
 
   let filled = 0;
   for (let index = 0; index < CELL_COUNT; index++) if (cells[index] !== EMPTY) filled++;
@@ -734,6 +904,7 @@ function lowerColumns() {
         continue;
       }
       cells[to] = cells[from];
+      grounded[to] = grounded[from];
       colorIndex[to] = colorIndex[from];
       heat[to] = heat[from];
       velocityX[to] = velocityX[from];
@@ -747,15 +918,10 @@ function lowerColumns() {
 // --- Rendering: grid to image ----------------------------------------------
 
 // The grid is drawn into this image, one pixel per cell. It is scaled up without
-// smoothing, so every grain keeps crisp edges. Empty cells are transparent and
-// show the glow behind the grains. The image changes in every frame, which is much
-// faster in normal memory ("willReadFrequently") than on the graphics card.
-const gridCanvas = document.createElement("canvas");
-gridCanvas.width = WIDTH;
-gridCanvas.height = HEIGHT;
-const gridContext = gridCanvas.getContext("2d", { willReadFrequently: true });
-const image = gridContext.createImageData(WIDTH, HEIGHT);
-const pixels = new Uint32Array(image.data.buffer); // One number per pixel.
+// smoothing, so every grain keeps crisp edges. Empty cells are transparent. Liquid
+// cells only hold a mark, because the shaders below draw all liquids.
+const pixels = new Uint32Array(CELL_COUNT); // One number per pixel.
+const pixelBytes = new Uint8Array(pixels.buffer);
 
 function packColor(red, green, blue, alpha) {
   return ((alpha << 24) | (blue << 16) | (green << 8) | red) >>> 0;
@@ -764,34 +930,26 @@ function packColor(red, green, blue, alpha) {
 // Ready-made pixels for everything that has cooled down or never glows.
 const SETTLED_BRIGHTNESS = 0.94;
 const TRAIL_ALPHA = 180; // Trails are never more opaque than this.
-const LIQUID_ALPHA = 200; // Slightly transparent.
-const SURFACE_ALPHA = 240; // The thin line on top of liquids.
+// Marks for liquid cells, stored as alpha. Trails never get this transparent.
+const RESTING_LIQUID = 1;
+const FALLING_LIQUID = 2;
 const pixelTable = new Uint32Array(colorTable.length / 3);
 for (let i = 0; i < pixelTable.length; i++) {
   const id = Math.min((i / COLORS_PER_ROW) | 0, MATERIALS.length);
   const material = MATERIALS[id] || MATERIALS[SAND];
   const brightness = material.glow ? SETTLED_BRIGHTNESS : 1;
-  const liquidAlpha = i % COLORS_PER_ROW === 0 ? SURFACE_ALPHA : LIQUID_ALPHA;
   pixelTable[i] = packColor(colorTable[i * 3] * brightness, colorTable[i * 3 + 1] * brightness,
-    colorTable[i * 3 + 2] * brightness, material.liquid ? liquidAlpha : 255);
+    colorTable[i * 3 + 2] * brightness, 255);
 }
 
-// Light is collected in a much smaller image, blurred and drawn behind the
-// grains, together with the dark background. It has a margin around the grid, so the glow does not end at the edge
+// Light is collected in a much smaller image, blurred and drawn behind the grains
+// and on top of liquids. It has a margin around the grid, so the glow does not end at the edge
 // of the picture.
 const LIGHT_SCALE = 8; // Grid cells per light cell, half a chunk.
 const LIGHT_MARGIN = 12; // Light cells.
 const lightWidth = CHUNKS_X * 2 + LIGHT_MARGIN * 2;
 const lightHeight = CHUNKS_Y * 2 + LIGHT_MARGIN * 2;
-const lightCanvas = document.createElement("canvas");
-lightCanvas.width = lightWidth;
-lightCanvas.height = lightHeight;
-const lightContext = lightCanvas.getContext("2d", { willReadFrequently: true });
-const lightImage = lightContext.createImageData(lightWidth, lightHeight);
-lightImage.data.fill(255);
-
-const BACKGROUND_TOP = [13, 14, 24];
-const BACKGROUND_BOTTOM = [6, 6, 12];
+const lightBytes = new Uint8Array(lightWidth * lightHeight * 4); // Ready to be drawn.
 
 // Red, green and blue for each light cell.
 const lightSize = lightWidth * lightHeight * 3;
@@ -815,9 +973,8 @@ function addLight(target, x, y, color, amount) {
 }
 
 const TRAIL = 0.72; // How much of a light trail is left after one step.
-const hasLiquid = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks with liquid in them.
-const hasSurface = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks where waves are visible.
 const upload = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks with new pixels.
+const reshaped = new Uint8Array(CHUNKS_X * CHUNKS_Y).fill(1); // Liquid or its limits changed.
 let hasGrains = false; // True if there may be glowing grains.
 
 // How the current frame changes heat and trails, see renderGrid().
@@ -833,7 +990,6 @@ function renderGrid(steps) {
   trailLeft = Math.pow(TRAIL, steps);
   cooling = Math.pow(0.986, simulatedSteps);
   heating = 1 - Math.pow(0.85, simulatedSteps);
-  redrawMovingSurfaces();
   updateTwinkles(simulatedSteps);
 
   for (let chunkY = 0; chunkY < CHUNKS_Y; chunkY++) {
@@ -855,11 +1011,16 @@ function renderGrid(steps) {
     while (first <= last && upload[row + first] === 0) first++;
     while (last > first && upload[row + last] === 0) last--;
     if (first > last) continue;
-    gridContext.putImageData(image, 0, 0, first * CHUNK_SIZE, chunkY * CHUNK_SIZE,
-      (last - first + 1) * CHUNK_SIZE, CHUNK_SIZE);
+    const left = first * CHUNK_SIZE;
+    const top = chunkY * CHUNK_SIZE;
+    if (renderer !== null) {
+      uploadGrid(left, top, Math.min((last + 1) * CHUNK_SIZE, WIDTH) - left,
+        Math.min(CHUNK_SIZE, HEIGHT - top));
+    }
   }
   upload.fill(0);
   updateLight(steps);
+  updatePools(steps);
 }
 
 function drawChunk(chunkX, chunkY, chunk) {
@@ -870,15 +1031,16 @@ function drawChunk(chunkX, chunkY, chunk) {
   const lightCell = getLightCell(left, top);
   lightSource.fill(0, lightCell, lightCell + 6);
   lightSource.fill(0, lightCell + lightWidth * 3, lightCell + lightWidth * 3 + 6);
-  let liquids = 0;
-  let empties = 0;
   let isChanging = false; // True if it has to be drawn again in the next frame.
+  let isReshaped = false;
 
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
       const index = y * WIDTH + x;
       const id = cells[index];
+      const oldAlpha = pixels[index] >>> 24;
       if (IS_GLOWING[id] !== 0) {
+        if (oldAlpha !== 255) isReshaped = true;
         if (heat[index] === 0 && velocityY[index] <= FALLING_SPEED) {
           pixels[index] = pixelTable[colorIndex[index]]; // Most grains are settled.
         } else {
@@ -886,53 +1048,60 @@ function drawChunk(chunkX, chunkY, chunk) {
           isChanging = true;
         }
       } else if (id === EMPTY) {
-        empties++;
-        const pixel = pixels[index];
-        if (pixel === 0) continue;
-        // Fade out what was here before. Liquids keep a sharp edge instead.
-        const alpha = pixel >>> 24;
-        const wasLiquid = alpha > TRAIL_ALPHA && alpha < 255;
-        const faded = Math.min(alpha, TRAIL_ALPHA) * trailLeft;
-        if (wasLiquid || faded < 8) {
+        if (oldAlpha === 0) continue;
+        if (oldAlpha === 255 || oldAlpha <= FALLING_LIQUID) isReshaped = true;
+        // Fade out the grain or trail that was here before.
+        const faded = Math.min(oldAlpha, TRAIL_ALPHA) * trailLeft;
+        if (faded < 8) {
           pixels[index] = 0;
         } else {
-          pixels[index] = (pixel & 0xffffff) | (faded << 24);
+          pixels[index] = (pixels[index] & 0xffffff) | (faded << 24);
           isChanging = true;
         }
       } else if (IS_LIQUID[id] !== 0) {
-        liquids++;
+        // Drops are drawn differently, also single ones that have landed.
+        const isDrop = grounded[index] === 0 || (x > 0 && x < WIDTH - 1 &&
+          cells[index - 1] === EMPTY && cells[index + 1] === EMPTY);
+        const mark = packColor(id, 0, 0, isDrop ? FALLING_LIQUID : RESTING_LIQUID);
+        if (pixels[index] === mark) continue;
+        pixels[index] = mark;
+        isReshaped = true;
       } else {
+        if (oldAlpha !== 255) isReshaped = true;
         pixels[index] = pixelTable[colorIndex[index]];
       }
     }
   }
+  if (isReshaped) reshaped[chunk] = 1;
 
   for (let y = top; y < bottom; y += LIGHT_SCALE) {
-    for (let x = left; x < right; x += LIGHT_SCALE) addRestingLight(x, y);
+    for (let x = left; x < right; x += LIGHT_SCALE) measureLightCell(x, y);
   }
 
-  hasLiquid[chunk] = liquids > 0 ? 1 : 0;
-  hasSurface[chunk] = liquids > 0 && (empties > 0 || isBelowAir(left, right, top)) ? 1 : 0;
-  if (liquids > 0 && hasSurface[chunk] === 0) drawLiquidBody(left, top, right, bottom);
-  else if (isNearLiquid(chunkX, chunkY)) drawLiquidSurface(left, top, right, bottom);
   if (isChanging) redraw[chunk] = 1;
 }
 
 // Settled grains give off a permanent light. It depends on their average color
 // and only a little on their number, so a thin layer glows too and a big pile
 // does not get brighter and brighter. Looking at every other grain, like the
-// black squares of a chessboard, is exact enough and saves time.
-function addRestingLight(left, top) {
+// black squares of a chessboard, is exact enough and saves time. Also measures how
+// much of the light cell is liquid.
+function measureLightCell(left, top) {
   const right = Math.min(left + LIGHT_SCALE, WIDTH);
   const bottom = Math.min(top + LIGHT_SCALE, HEIGHT);
   let red = 0;
   let green = 0;
   let blue = 0;
   let count = 0;
+  let liquids = 0;
+  let empties = 0;
   for (let y = top; y < bottom; y++) {
     for (let x = left + ((y - top) & 1); x < right; x += 2) {
       const index = y * WIDTH + x;
-      if (IS_GLOWING[cells[index]] === 0 || velocityY[index] > FALLING_SPEED) continue;
+      const id = cells[index];
+      if (id === EMPTY) empties++;
+      else if (IS_LIQUID[id] !== 0) liquids++;
+      if (IS_GLOWING[id] === 0 || velocityY[index] > FALLING_SPEED) continue;
       const color = colorIndex[index] * 3;
       red += colorTable[color];
       green += colorTable[color + 1];
@@ -940,6 +1109,8 @@ function addRestingLight(left, top) {
       count++;
     }
   }
+  liquidShare[(top / LIGHT_SCALE) * CHUNKS_X * 2 + left / LIGHT_SCALE] =
+    liquids + empties > 0 ? liquids / (liquids + empties) : -1;
   if (count === 0) return;
   hasGrains = true;
   const coverage = Math.sqrt(count * 2) / LIGHT_SCALE; // 1 for a full light cell.
@@ -971,13 +1142,12 @@ function drawHotGrain(x, y, index) {
     Math.min(colorTable[color + 2] * brightness, 255), 255);
   pixels[index] = pixel;
   addLight(lightSource, x, y, color, ((isFalling ? 0.6 : 0.05) / UNIT_AREA) * warmth * warmth);
-  if (isFalling) drawTrail(x, y, index, pixel & 0xffffff, false);
+  if (isFalling) drawTrail(x, y, index, pixel & 0xffffff);
 }
 
-// Fills the gap to the previous position of a falling particle. The trail of a
-// grain is a line of light that fades out. The trail of a drop is solid, so
-// falling drops join into one stream.
-function drawTrail(x, y, index, color, isSolid) {
+// Fills the gap to the previous position of a falling grain, so its trail is one
+// line of light instead of separate dots.
+function drawTrail(x, y, index, color) {
   const speed = velocityY[index];
   const length = Math.min(Math.ceil(speed), y);
   const slope = velocityX[index] / speed;
@@ -986,149 +1156,13 @@ function drawTrail(x, y, index, color, isSolid) {
     if (trailX < 0 || trailX >= WIDTH) return;
     const trailIndex = (y - i) * WIDTH + trailX;
     if (cells[trailIndex] !== EMPTY) return;
-    const alpha = isSolid ? LIQUID_ALPHA : (TRAIL_ALPHA * (1 - i / (length + 1))) | 0;
+    const alpha = (TRAIL_ALPHA * (1 - i / (length + 1))) | 0;
     if (alpha <= pixels[trailIndex] >>> 24) continue;
     pixels[trailIndex] = color | (alpha << 24);
     // The trail may reach into a chunk where nothing else happens.
     const chunk = ((y - i) >> CHUNK_SHIFT) * CHUNKS_X + (trailX >> CHUNK_SHIFT);
     redraw[chunk] = 1;
     upload[chunk] = 1;
-  }
-}
-
-// --- Rendering: liquids ----------------------------------------------------
-
-// Position of the body color for each row: lighter at the top of the screen and
-// deeper at the bottom. It does not depend on the surface, so nothing below a
-// moving surface has to be drawn again.
-const bodyColor = Uint8Array.from({ length: HEIGHT }, (_, y) => 1 + (y / HEIGHT) * 254);
-
-function drawLiquidBody(left, top, right, bottom) {
-  for (let y = top; y < bottom; y++) {
-    for (let x = left; x < right; x++) {
-      const id = cells[y * WIDTH + x];
-      if (IS_LIQUID[id] === 0) continue;
-      pixels[y * WIDTH + x] = pixelTable[id * COLORS_PER_ROW + bodyColor[y]];
-    }
-  }
-}
-
-// True if there is an empty cell within reach of a wave above a chunk.
-const WAVE_REACH = Math.ceil(MAX_WAVE * UNIT);
-
-function isBelowAir(left, right, top) {
-  for (let y = Math.max(top - WAVE_REACH, 0); y < top; y++) {
-    if (cells.subarray(y * WIDTH + left, y * WIDTH + right).includes(EMPTY)) return true;
-  }
-  return false;
-}
-
-// Waves reach into the chunk above and below, single drops only to the next one.
-function isNearLiquid(chunkX, chunkY) {
-  for (let y = Math.max(chunkY - 1, 0); y <= Math.min(chunkY + 1, CHUNKS_Y - 1); y++) {
-    for (let x = Math.max(chunkX - 1, 0); x <= Math.min(chunkX + 1, CHUNKS_X - 1); x++) {
-      if (hasLiquid[y * CHUNKS_X + x] !== 0) return true;
-    }
-  }
-  return false;
-}
-
-// Height of the waves in whole cells for each column, as drawn.
-const waveShift = new Int8Array(WIDTH);
-
-// Draws the chunks at the surface again where a wave has moved it.
-function redrawMovingSurfaces() {
-  for (let chunkX = 0; chunkX < CHUNKS_X; chunkX++) {
-    let hasMoved = false;
-    for (let x = chunkX * CHUNK_SIZE; x < Math.min((chunkX + 1) * CHUNK_SIZE, WIDTH); x++) {
-      const position = x / UNIT;
-      const wave = position | 0;
-      const next = Math.min(wave + 1, WAVE_COUNT - 1);
-      const height = mix(waveHeight[wave], waveHeight[next], position - wave) * UNIT;
-      const shift = Math.round(height);
-      // Wait for a clear change, so a surface between two cells does not flicker.
-      if (shift === waveShift[x] || Math.abs(height - waveShift[x]) < 0.7) continue;
-      waveShift[x] = shift;
-      hasMoved = true;
-    }
-    if (!hasMoved) continue;
-    for (let chunk = chunkX; chunk < hasLiquid.length; chunk += CHUNKS_X) {
-      if (hasSurface[chunk] === 0) continue;
-      const above = chunk - CHUNKS_X;
-      redraw[chunk] = 1;
-      if (above >= 0) redraw[above] = 1;
-    }
-  }
-}
-
-// Returns the liquid to show at a cell, or EMPTY. Cells hold separate particles.
-// This closes small gaps between them and moves the surface with the waves, so
-// they look like one body with a clean edge.
-function getVisibleLiquid(x, y) {
-  const index = y * WIDTH + x;
-  const id = cells[index];
-  const shift = waveShift[x];
-  if (id !== EMPTY) {
-    if (IS_LIQUID[id] === 0) return EMPTY;
-    // Lowered surface: hide what is less than one wave below the air.
-    const aboveY = y + shift;
-    const isHidden = shift < 0 && aboveY >= 0 && velocityY[index] < RESTING_SPEED &&
-      cells[aboveY * WIDTH + x] === EMPTY;
-    return isHidden ? EMPTY : id;
-  }
-
-  if (shift > 0 && y + shift < HEIGHT) {
-    // Raised surface: show the liquid from below.
-    const below = index + shift * WIDTH;
-    if (IS_LIQUID[cells[below]] !== 0 && velocityY[below] < RESTING_SPEED) return cells[below];
-  }
-  if (x === 0 || x === WIDTH - 1 || y === 0 || y === HEIGHT - 1) return EMPTY;
-  const above = index - WIDTH;
-  const below = index + WIDTH;
-  const neighbors =
-    IS_LIQUID[cells[above - 1]] + IS_LIQUID[cells[above]] + IS_LIQUID[cells[above + 1]] +
-    IS_LIQUID[cells[index - 1]] + IS_LIQUID[cells[index + 1]] +
-    IS_LIQUID[cells[below - 1]] + IS_LIQUID[cells[below]] + IS_LIQUID[cells[below + 1]];
-  if (neighbors < 5) return EMPTY;
-  for (const neighbor of [above, below, index - 1, index + 1]) {
-    if (IS_LIQUID[cells[neighbor]] !== 0) return cells[neighbor];
-  }
-  return EMPTY;
-}
-
-// True if the liquid shown at a cell rests on something. Only calm liquid gets a
-// surface line, drops and streams do not.
-function isCalm(x, y) {
-  let index = y * WIDTH + x;
-  if (cells[index] === EMPTY) index += Math.max(waveShift[x], 1) * WIDTH;
-  if (index >= CELL_COUNT || velocityY[index] >= RESTING_SPEED || velocityY[index] < 0) return false;
-  return index + WIDTH >= CELL_COUNT || cells[index + WIDTH] !== EMPTY;
-}
-
-const visibleAbove = new Uint8Array(CHUNK_SIZE);
-
-function drawLiquidSurface(left, top, right, bottom) {
-  for (let x = left; x < right; x++) {
-    visibleAbove[x - left] = top > 0 ? getVisibleLiquid(x, top - 1) : 1;
-  }
-  for (let y = top; y < bottom; y++) {
-    for (let x = left; x < right; x++) {
-      const index = y * WIDTH + x;
-      const id = getVisibleLiquid(x, y);
-      const hasLiquidAbove = visibleAbove[x - left] !== EMPTY;
-      visibleAbove[x - left] = id;
-      if (id === EMPTY) {
-        if (IS_LIQUID[cells[index]] !== 0) pixels[index] = 0; // Hidden by a wave.
-        continue;
-      }
-      const isSurface = !hasLiquidAbove && isCalm(x, y) &&
-        (y === 0 || cells[index - WIDTH] === EMPTY || IS_LIQUID[cells[index - WIDTH]] !== 0);
-      const pixel = pixelTable[id * COLORS_PER_ROW + (isSurface ? 0 : bodyColor[y])];
-      pixels[index] = pixel;
-      if (cells[index] !== EMPTY && velocityY[index] > FALLING_SPEED) {
-        drawTrail(x, y, index, pixel & 0xffffff, true);
-      }
-    }
   }
 }
 
@@ -1205,33 +1239,514 @@ function updateLight(steps) {
     blurLight(lightSpare, lightHalo, stride, false);
   }
 
-  const data = lightImage.data;
-  for (let y = 0; y < lightHeight; y++) {
-    const position = ((y - LIGHT_MARGIN + 0.5) * LIGHT_SCALE) / HEIGHT;
-    const down = Math.min(Math.max(position, 0), 1);
-    const backgroundRed = mix(BACKGROUND_TOP[0], BACKGROUND_BOTTOM[0], down);
-    const backgroundGreen = mix(BACKGROUND_TOP[1], BACKGROUND_BOTTOM[1], down);
-    const backgroundBlue = mix(BACKGROUND_TOP[2], BACKGROUND_BOTTOM[2], down);
-    for (let x = 0; x < lightWidth; x++) {
-      const pixel = (y * lightWidth + x) * 4;
-      const i = (y * lightWidth + x) * 3;
-      const red = lightCore[i] * 0.7 + lightHalo[i] * 1.3;
-      const green = lightCore[i + 1] * 0.7 + lightHalo[i + 1] * 1.3;
-      const blue = lightCore[i + 2] * 0.7 + lightHalo[i + 2] * 1.3;
-      // Compresses strong light by its brightest channel, which keeps its color.
-      const strength = 190 / (Math.max(red, green, blue) + 120);
-      data[pixel] = backgroundRed + red * strength;
-      data[pixel + 1] = backgroundGreen + green * strength;
-      data[pixel + 2] = backgroundBlue + blue * strength;
-    }
+  for (let i = 0, pixel = 0; i < lightSize; i += 3, pixel += 4) {
+    const red = lightCore[i] * 0.7 + lightHalo[i] * 1.3;
+    const green = lightCore[i + 1] * 0.7 + lightHalo[i + 1] * 1.3;
+    const blue = lightCore[i + 2] * 0.7 + lightHalo[i + 2] * 1.3;
+    // Compresses strong light by its brightest channel, which keeps its color.
+    const strength = 190 / (Math.max(red, green, blue) + 120);
+    lightBytes[pixel] = red * strength;
+    lightBytes[pixel + 1] = green * strength;
+    lightBytes[pixel + 2] = blue * strength;
   }
-  lightContext.putImageData(lightImage, 0, 0);
 }
 
-// --- Rendering: layers to screen -------------------------------------------
+// --- Rendering: pools and bubbles ------------------------------------------
+
+// Depth of the water for each light cell: { depth, thickness } in grid cells. The
+// shader blends between them, which gives the water its smooth change of color.
+const poolWidth = CHUNKS_X * 2;
+const poolHeight = CHUNKS_Y * 2;
+const liquidShare = new Float32Array(poolWidth * poolHeight); // 0 to 1, or -1 if solid.
+const poolTarget = new Float32Array(poolWidth * poolHeight * 2);
+const pools = new Float32Array(poolWidth * poolHeight * 2); // Follows with a delay.
+const AIR_DEPTH = -LIGHT_SCALE;
+let hasLiquid = false;
+
+function updatePools(steps) {
+  hasLiquid = false;
+  for (let x = 0; x < poolWidth; x++) {
+    // Downward: how much liquid is above each cell. Sand in the water counts too,
+    // so the color does not change around it.
+    let depth = 0;
+    for (let y = 0; y < poolHeight; y++) {
+      const cell = y * poolWidth + x;
+      const share = liquidShare[cell];
+      if (share > 0) hasLiquid = true;
+      if (share >= 0.95 || (share < 0 && depth > 0)) depth += LIGHT_SCALE;
+      else depth = Math.max(share, 0) * LIGHT_SCALE;
+      poolTarget[cell * 2] = depth > 0 ? depth - LIGHT_SCALE / 2 : AIR_DEPTH;
+      poolTarget[cell * 2 + 1] = depth;
+    }
+    // Upward: every cell learns the full thickness of its pool. The air right above
+    // continues the depth with negative values, which puts zero at the surface.
+    for (let y = poolHeight - 2; y >= 0; y--) {
+      const cell = (y * poolWidth + x) * 2;
+      const below = cell + poolWidth * 2;
+      if (poolTarget[cell + 1] > 0) {
+        if (poolTarget[below + 1] > poolTarget[cell + 1]) poolTarget[cell + 1] = poolTarget[below + 1];
+      } else if (poolTarget[below] > 0) {
+        poolTarget[cell] = poolTarget[below] - LIGHT_SCALE;
+        poolTarget[cell + 1] = poolTarget[below + 1];
+      }
+    }
+  }
+  const follow = 1 - Math.pow(0.8, steps);
+  for (let y = 0; y < poolHeight; y++) {
+    for (let x = 0; x < poolWidth; x++) {
+      const cell = y * poolWidth + x;
+      const left = x > 0 ? cell - 1 : cell;
+      const right = x < poolWidth - 1 ? cell + 1 : cell;
+      for (let i = 0; i < 2; i++) {
+        const here = poolTarget[cell * 2 + i];
+        let sum = here * 2;
+        // Smooth along the pool, but not across its ends.
+        sum += poolTarget[left * 2 + 1] > 0 || here <= 0 ? poolTarget[left * 2 + i] : here;
+        sum += poolTarget[right * 2 + 1] > 0 || here <= 0 ? poolTarget[right * 2 + i] : here;
+        pools[cell * 2 + i] += (sum / 4 - pools[cell * 2 + i]) * follow;
+      }
+    }
+  }
+}
+
+// Small bubbles rise where grains fall into a liquid. Like the ripples they are
+// only drawn and do not take part in the physics.
+const MAX_BUBBLES = 48;
+const bubbles = []; // { x, y, size, speed, phase }
+const bubbleData = new Float32Array(MAX_BUBBLES * 3);
+
+function addBubble(x, y) {
+  if (bubbles.length >= MAX_BUBBLES) return;
+  bubbles.push({
+    x: x + randomSpread() * 5 * UNIT,
+    y: y + Math.random() * 25 * UNIT,
+    size: (1 + Math.random() ** 2 * 2) * UNIT,
+    speed: (0.25 + Math.random() * 0.3) * UNIT,
+    phase: Math.random() * Math.PI * 2,
+  });
+}
+
+function updateBubbles() {
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const bubble = bubbles[i];
+    bubble.y -= bubble.speed;
+    bubble.phase += 0.09;
+    bubble.x += Math.cos(bubble.phase) * 0.12 * UNIT;
+    const x = Math.floor(bubble.x);
+    const y = Math.floor(bubble.y - bubble.size / 2);
+    if (isInside(x, y) && IS_LIQUID[cells[y * WIDTH + x]] !== 0) continue;
+    bubbles.splice(i, 1); // Reached the surface or something solid.
+  }
+}
+
+// Height of the waves in units and strength of the sheen, for each unit of width.
+// Gentle waves run everywhere. Ripples are added where something has fallen in.
+const WAVE_RANGE = 32; // The shaders store waves of up to half this many cells.
+const surfaceData = new Float32Array(WAVE_COUNT * 2);
+
+function updateSurface() {
+  const time = effectTime;
+  for (let x = 0; x < WAVE_COUNT; x++) {
+    surfaceData[x * 2] = waveHeight[x] + 0.55 * Math.sin(x * 0.05 + time * 0.9) +
+      0.35 * Math.sin(x * 0.113 - time * 1.3) + 0.2 * Math.sin(x * 0.21 + time * 1.9);
+    surfaceData[x * 2 + 1] = 0.16 +
+      0.14 * Math.sin(x * 0.071 + time * 0.6 + 1.3 * Math.sin(x * 0.029 - time * 0.35));
+  }
+}
+
+// --- Rendering: shaders ----------------------------------------------------
+
+// The graphics card puts the picture together. All programs share this vertex
+// shader, which covers the whole target with one large triangle.
+const FULL_TARGET = `#version 300 es
+void main() {
+  vec2 corner = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  gl_Position = vec4(corner, 0.0, 1.0);
+}`;
+
+const SHADER_START = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+const vec2 GRID_SIZE = vec2(${WIDTH}, ${HEIGHT});
+const vec2 LIGHT_SIZE = vec2(${lightWidth}, ${lightHeight});
+
+// How much resting and falling liquid there is, from the result of step 2. Cells
+// next to something solid count as full, so no gap stays open there.
+float getStill(vec3 amounts) { return amounts.r / max(1.0 - amounts.b, 0.08); }
+float getDrops(vec3 amounts) { return amounts.g * 3.8 / max(1.0 - amounts.b, 0.2); }
+
+// Falling water: 1 at the edge of a stream or drop, 0 in its middle.
+float getEdge(float drops) { return 1.0 - smoothstep(0.45, 1.5, drops); }
+`;
+
+// Steps 1 and 2: count what is around each cell, first along rows and then along
+// columns. Red is resting liquid, green is falling liquid, blue is solid. The result
+// is smooth, so half the size of the grid is enough. This saves a lot of time.
+const BLUR_ROWS = `${SHADER_START}
+uniform sampler2D grid;
+out vec4 result;
+const float WEIGHTS[4] = float[](0.19, 0.15, 0.10, 0.06);
+
+vec3 look(ivec2 cell) {
+  if (cell.x < 0 || cell.x >= textureSize(grid, 0).x) return vec3(0.0, 0.0, 1.0);
+  float kind = texelFetch(grid, cell, 0).a * 255.0;
+  return vec3(kind > 0.5 && kind < 1.5, kind > 1.5 && kind < 2.5, kind > 254.5);
+}
+
+void main() {
+  // The middle of this pixel lies between two columns of cells.
+  ivec2 cell = ivec2(int(gl_FragCoord.x) * 2, int(gl_FragCoord.y));
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    sum += (look(cell - ivec2(i, 0)) + look(cell + ivec2(i + 1, 0))) * WEIGHTS[i];
+  }
+  result = vec4(sum, 1.0);
+}`;
+
+const BLUR_COLUMNS = `${SHADER_START}
+uniform sampler2D rows;
+out vec4 result;
+const float SHORT[3] = float[](0.26, 0.16, 0.08);
+const float LONG[6] = float[](0.13, 0.115, 0.095, 0.075, 0.05, 0.035);
+
+vec3 look(ivec2 cell) {
+  if (cell.y >= textureSize(rows, 0).y) return vec3(0.0, 0.0, 1.0); // The floor.
+  if (cell.y < 0) return vec3(0.0);
+  return texelFetch(rows, cell, 0).rgb;
+}
+
+void main() {
+  ivec2 cell = ivec2(int(gl_FragCoord.x), int(gl_FragCoord.y) * 2);
+  vec2 still = vec2(0.0);
+  float falling = 0.0;
+  for (int i = 0; i < 6; i++) {
+    vec3 both = look(cell - ivec2(0, i)) + look(cell + ivec2(0, i + 1));
+    if (i < 3) still += both.rb * SHORT[i];
+    falling += both.g * LONG[i]; // Reaches further, so drops join into streams.
+  }
+  result = vec4(still.x, falling, still.y, 1.0);
+}`;
+
+// Step 3: the colors inside the liquid. They change slowly from pixel to pixel, so
+// half the size of the grid is enough. Alpha holds the height of the waves.
+const LIQUID_COLORS = `${SHADER_START}
+uniform sampler2D grid;
+uniform sampler2D amounts; // From steps 1 and 2.
+uniform sampler2D light;
+uniform sampler2D pools;
+uniform sampler2D waves;
+uniform vec3 surfaceColors[${MATERIALS.length}];
+uniform vec3 deepColors[${MATERIALS.length}];
+uniform float unit;
+uniform float time;
+out vec4 result;
+
+// Finds the liquid at a cell or close to it.
+int getLiquid(ivec2 cell) {
+  ivec2 last = textureSize(grid, 0) - 1;
+  for (int i = 0; i < 4; i++) {
+    ivec2 offset = i == 0 ? ivec2(0) : i == 1 ? ivec2(0, 6) : i == 2 ? ivec2(-4, 2) : ivec2(4, 2);
+    vec4 found = texelFetch(grid, clamp(cell + offset, ivec2(0), last), 0);
+    if (found.a > 0.002 && found.a < 0.01) return int(found.r * 255.0 + 0.5);
+  }
+  return ${MATERIALS.findIndex((material) => material.liquid)};
+}
+
+// A slowly moving net of light, like at the bottom of a pool.
+float net(vec2 p, float t) {
+  p += 0.9 * sin(p.yx * 0.8 + vec2(t * 0.50, t * 0.37));
+  p += 0.5 * sin(p.yx * 1.9 + vec2(-t * 0.41, t * 0.56));
+  float a = 1.0 - abs(sin(p.x) * cos(p.y * 0.9));
+  float b = 1.0 - abs(sin(p.x * 0.7 + p.y * 0.8 + t * 0.2));
+  return a * a * a * 0.55 + b * b * b * b * 0.6;
+}
+
+void main() {
+  vec2 cell = gl_FragCoord.xy * 2.0;
+  vec2 p = cell / unit;
+  vec2 pool = texture(pools, cell / ${LIGHT_SCALE}.0 / vec2(textureSize(pools, 0))).rg / unit;
+  vec2 surface = texture(waves, vec2(p.x / float(textureSize(waves, 0).x), 0.5)).rg;
+
+  // Waves move only the surface and are weaker in shallow puddles.
+  float wave = surface.r * smoothstep(0.0, 14.0, pool.g) * (1.0 - smoothstep(3.0, 12.0, pool.r));
+  float depth = max(pool.r + wave, 0.0);
+  int id = getLiquid(ivec2(cell));
+  vec3 color = mix(surfaceColors[id], deepColors[id], 1.0 - exp(-depth / 58.0));
+
+  // Moving light and slanted rays, brightest a little below the surface.
+  float slanted = p.x - p.y * 0.38;
+  float rays =
+    (0.5 + 0.5 * sin(slanted * 0.045 + time * 0.10)) *
+    (0.5 + 0.5 * sin(slanted * 0.103 - time * 0.16 + 1.7)) *
+    (0.7 + 0.3 * sin(slanted * 0.27 + time * 0.21 + 4.0));
+  float moving = net(p * 0.055, time) * net(p * 0.041 + 7.0, time * 0.8 + 3.0);
+  float fading = smoothstep(0.0, 16.0, depth) * exp(-depth / 110.0);
+  color += surfaceColors[id] * (moving * 0.20 + rays * 0.24) * fading;
+
+  // A soft sheen that comes and goes along the surface.
+  color += vec3(0.45, 0.62, 0.58) * surface.g * exp(-depth / 4.0) * smoothstep(0.0, 14.0, pool.g);
+
+  // Glowing sand lights up the water around it in its own color.
+  vec3 glow = texture(light, (cell / ${LIGHT_SCALE}.0 + ${LIGHT_MARGIN}.0) / LIGHT_SIZE).rgb;
+  float strength = max(glow.r, max(glow.g, glow.b));
+  color = color * (1.0 - 0.85 * strength) + glow * 1.35;
+
+  // Falling water is darker in the middle, with bright edges and moving streaks.
+  vec3 here = texture(amounts, cell / GRID_SIZE).rgb;
+  vec3 moved = texture(amounts, (cell + vec2(0.0, wave * unit)) / GRID_SIZE).rgb;
+  float falling = clamp(1.0 - getStill(moved.b > 0.3 ? here : moved) * 1.6, 0.0, 1.0);
+  float streaks = sin(p.x * 0.9 + 2.2 * sin(p.y * 0.045 - time * 7.0 + p.x * 0.3)) *
+    sin(p.y * 0.09 - time * 11.0 + p.x * 0.7);
+  color *= 1.0 + falling * (0.26 * getEdge(getDrops(here)) + 0.09 * streaks - 0.14);
+  result = vec4(color, wave * unit / ${WAVE_RANGE}.0 + 0.5);
+}`;
+
+// Step 4: the screen, pixel by pixel.
+const SCREEN = `${SHADER_START}
+uniform sampler2D grid;
+uniform sampler2D amounts; // From steps 1 and 2.
+uniform sampler2D liquids; // From step 3.
+uniform sampler2D light;
+uniform vec2 view; // Position of the picture in pixels.
+uniform vec2 cellsPerPixel;
+uniform float canvasHeight;
+uniform vec3 backgroundTop;
+uniform vec3 backgroundBottom;
+uniform bool hasLiquid;
+out vec4 result;
+
+vec4 getGrain(vec2 cell) {
+  vec4 grain = texelFetch(grid, ivec2(cell), 0);
+  return grain.a < 0.02 ? vec4(0.0) : vec4(grain.rgb * grain.a, grain.a);
+}
+
+// Very small window: average the cells, so thin lines stay visible.
+vec4 getGrains(vec2 cell) {
+  vec2 last = GRID_SIZE - 1.0;
+  vec2 a = cellsPerPixel * 0.25;
+  vec2 b = a * vec2(1.0, -1.0);
+  return 0.25 * (getGrain(clamp(cell + a, vec2(0.0), last)) +
+    getGrain(clamp(cell - a, vec2(0.0), last)) +
+    getGrain(clamp(cell + b, vec2(0.0), last)) +
+    getGrain(clamp(cell - b, vec2(0.0), last)));
+}
+
+// Returns the color of the liquid, and in alpha how much it covers.
+vec4 getLiquid(vec2 cell) {
+  vec2 position = cell / GRID_SIZE;
+  vec4 liquid = texture(liquids, position);
+  float wave = (liquid.a - 0.5) * ${WAVE_RANGE}.0;
+  vec3 here = texture(amounts, position).rgb;
+  vec3 moved = here;
+  if (abs(wave) > 0.2) { // There are no waves deep below the surface.
+    moved = texture(amounts, position + vec2(0.0, wave / GRID_SIZE.y)).rgb;
+    if (moved.b > 0.3) moved = here; // Do not look into sand or walls.
+  }
+
+  float still = getStill(moved);
+  float drops = getDrops(here);
+  float amount = still + drops;
+  float coverage = clamp((amount - 0.45) / max(fwidth(amount), 0.02) + 0.5, 0.0, 1.0);
+
+  // Falling water is a little clearer, mostly in the middle.
+  float falling = clamp(1.0 - still * 1.6, 0.0, 1.0);
+  return vec4(liquid.rgb, coverage * (1.0 - falling * (0.30 - 0.18 * getEdge(drops))));
+}
+
+void main() {
+  vec2 pixel = vec2(gl_FragCoord.x, canvasHeight - gl_FragCoord.y);
+  vec2 cell = (pixel - view.xy) * cellsPerPixel;
+
+  vec4 liquid = vec4(0.0);
+  vec4 grain = vec4(0.0);
+  if (all(greaterThanEqual(cell, vec2(0.0))) && all(lessThan(cell, GRID_SIZE))) {
+    if (hasLiquid) liquid = getLiquid(cell);
+    grain = cellsPerPixel.x <= 1.0 ? getGrain(cell) : getGrains(cell);
+  }
+
+  // Background and glow also fill the space around the picture. They are only
+  // calculated where they can be seen, which saves time on large screens.
+  vec3 color = liquid.rgb;
+  if (liquid.a < 1.0 && grain.a < 1.0) {
+    vec3 behind = mix(backgroundTop, backgroundBottom, clamp(cell.y / GRID_SIZE.y, 0.0, 1.0)) +
+      texture(light, (cell / ${LIGHT_SCALE}.0 + ${LIGHT_MARGIN}.0) / LIGHT_SIZE).rgb;
+    color = mix(behind, liquid.rgb, liquid.a);
+  }
+  color = color * (1.0 - grain.a) + grain.rgb;
+
+  // A little noise hides the steps between similar dark colors.
+  float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  result = vec4(color + (noise - 0.5) / 255.0, 1.0);
+}`;
+
+// Step 5: the outline of the brush, a dark line under a light one. It is visible on
+// every material.
+const OUTLINE = `${SHADER_START}
+uniform vec3 circle; // Center and radius in pixels, y counted from the bottom.
+out vec4 result;
+void main() {
+  float distance = abs(length(gl_FragCoord.xy - circle.xy) - circle.z);
+  float dark = 0.25 * clamp(2.0 - distance, 0.0, 1.0);
+  float bright = 0.5 * clamp(1.12 - distance, 0.0, 1.0);
+  result = vec4(vec3(bright), 1.0 - (1.0 - dark) * (1.0 - bright));
+}`;
+
+// Step 6: bubbles, one square per bubble.
+const BUBBLE_CORNERS = `#version 300 es
+in vec3 bubble; // Position and size in cells.
+uniform vec4 view;
+uniform vec2 canvasSize;
+uniform vec2 gridSize;
+void main() {
+  vec2 pixel = view.xy + bubble.xy / gridSize * view.zw;
+  gl_Position = vec4(pixel / canvasSize * vec2(2, -2) + vec2(-1, 1), 0.0, 1.0);
+  gl_PointSize = max(bubble.z * view.z / gridSize.x, 3.0) + 2.0;
+}`;
+
+const BUBBLES = `${SHADER_START}
+out vec4 result;
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float distance = length(p);
+  float edge = fwidth(distance);
+  float inside = 1.0 - smoothstep(1.0 - 2.0 * edge, 1.0, distance);
+  float ring = smoothstep(0.45, 0.95, distance);
+  float shine = 1.0 - smoothstep(0.1, 0.35, length(p - vec2(-0.35, -0.4)));
+  float alpha = inside * (0.10 + 0.40 * ring + 0.45 * shine);
+  result = vec4(vec3(0.80, 0.97, 1.0) * alpha, alpha);
+}`;
+
+// --- Rendering: graphics card ----------------------------------------------
 
 const canvas = document.getElementById("canvas");
-const context = canvas.getContext("2d", { alpha: false });
+const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false });
+let renderer = null; // Everything that lives on the graphics card.
+let effectTime = 0; // Seconds, stands still while paused.
+
+function createProgram(vertexSource, fragmentSource) {
+  const program = gl.createProgram();
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+    const logs = gl.getAttachedShaders(program).map((shader) => gl.getShaderInfoLog(shader));
+    throw new Error(`Shader error: ${gl.getProgramInfoLog(program)} ${logs.join(" ")}`);
+  }
+  // Collect the positions of all uniforms by name.
+  const uniforms = {};
+  for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
+    const { name } = gl.getActiveUniform(program, i);
+    uniforms[name.replace("[0]", "")] = gl.getUniformLocation(program, name);
+  }
+  return { program, uniforms };
+}
+
+function createTexture(unit, format, width, height, filter) {
+  const texture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return texture;
+}
+
+function createTarget(texture) {
+  const target = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  return target;
+}
+
+// Every texture keeps its own unit, so nothing has to be bound again later.
+const UNITS = { grid: 0, rows: 1, amounts: 2, liquids: 3, light: 4, pools: 5, waves: 6 };
+const halfWidth = Math.ceil(WIDTH / 2);
+const halfHeight = Math.ceil(HEIGHT / 2);
+
+function createRenderer() {
+  createTexture(UNITS.grid, gl.RGBA8, WIDTH, HEIGHT, gl.NEAREST);
+  createTexture(UNITS.light, gl.RGBA8, lightWidth, lightHeight, gl.LINEAR);
+  createTexture(UNITS.pools, gl.RG16F, poolWidth, poolHeight, gl.LINEAR);
+  createTexture(UNITS.waves, gl.RG16F, WAVE_COUNT, 1, gl.LINEAR);
+  const rows = createTexture(UNITS.rows, gl.RGBA8, halfWidth, HEIGHT, gl.NEAREST);
+  const amounts = createTexture(UNITS.amounts, gl.RGBA8, halfWidth, halfHeight, gl.LINEAR);
+  const liquids = createTexture(UNITS.liquids, gl.RGBA8, halfWidth, halfHeight, gl.LINEAR);
+
+  renderer = {
+    targets: { rows: createTarget(rows), amounts: createTarget(amounts), liquids: createTarget(liquids) },
+    blurRows: createProgram(FULL_TARGET, BLUR_ROWS),
+    blurColumns: createProgram(FULL_TARGET, BLUR_COLUMNS),
+    liquids: createProgram(FULL_TARGET, LIQUID_COLORS),
+    screen: createProgram(FULL_TARGET, SCREEN),
+    outline: createProgram(FULL_TARGET, OUTLINE),
+    bubbles: createProgram(BUBBLE_CORNERS, BUBBLES),
+    emptyShape: gl.createVertexArray(),
+    bubbleShape: gl.createVertexArray(),
+    bubbleBuffer: gl.createBuffer(),
+  };
+
+  // Values that never change.
+  for (const { program, uniforms } of [
+    renderer.blurRows, renderer.blurColumns, renderer.liquids, renderer.screen]) {
+    gl.useProgram(program);
+    for (const [name, unit] of Object.entries(UNITS)) {
+      if (uniforms[name]) gl.uniform1i(uniforms[name], unit);
+    }
+    if (uniforms.unit) gl.uniform1f(uniforms.unit, UNIT);
+  }
+  const toShader = (colors) => new Float32Array(colors.flat().map((value) => value / 255));
+  const getColors = (position) => toShader(MATERIALS.map(({ colors }) => (colors ? colors[position] : [0, 0, 0])));
+  gl.useProgram(renderer.liquids.program);
+  gl.uniform3fv(renderer.liquids.uniforms.surfaceColors, getColors(0));
+  gl.uniform3fv(renderer.liquids.uniforms.deepColors, getColors(1));
+  gl.useProgram(renderer.screen.program);
+  gl.uniform3fv(renderer.screen.uniforms.backgroundTop, toShader([[13, 14, 24]]));
+  gl.uniform3fv(renderer.screen.uniforms.backgroundBottom, toShader([[6, 6, 12]]));
+  gl.useProgram(renderer.bubbles.program);
+  gl.uniform2f(renderer.bubbles.uniforms.gridSize, WIDTH, HEIGHT);
+
+  gl.bindVertexArray(renderer.bubbleShape);
+  gl.bindBuffer(gl.ARRAY_BUFFER, renderer.bubbleBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, bubbleData.byteLength, gl.DYNAMIC_DRAW);
+  const position = gl.getAttribLocation(renderer.bubbles.program, "bubble");
+  gl.enableVertexAttribArray(position);
+  gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  uploadGrid(0, 0, WIDTH, HEIGHT);
+  reshaped.fill(1);
+}
+
+// Copies a rectangle of the grid image to the graphics card.
+function uploadGrid(x, y, width, height) {
+  gl.activeTexture(gl.TEXTURE0 + UNITS.grid);
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, WIDTH);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x);
+  gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixelBytes);
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+  gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+  gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+}
+
+function uploadTexture(unit, width, height, format, type, data) {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, format, type, data);
+}
+
+// The graphics card can lose everything, for example after a driver restart.
+canvas.addEventListener("webglcontextlost", (event) => {
+  event.preventDefault(); // Ask the browser to restore it.
+  renderer = null;
+});
+canvas.addEventListener("webglcontextrestored", createRenderer);
 
 // Position of the picture on the canvas, in canvas pixels.
 const view = { x: 0, y: 0, width: 0, height: 0, scale: 1 };
@@ -1254,47 +1769,103 @@ function updateView() {
   view.y = Math.floor((height - view.height) / 2);
 }
 
-// Two layers: the glow with the background, and the crisp grid on top.
+function runProgram({ program, uniforms }, target, width, height) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+  gl.viewport(0, 0, width, height);
+  gl.useProgram(program);
+  if (uniforms.time) gl.uniform1f(uniforms.time, effectTime);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
 function drawScreen() {
   updateView();
-  if (view.x >= 1 || view.y >= 1) drawSurroundings();
+  if (renderer === null) return;
+  const { screen: screenProgram, targets } = renderer;
+  gl.bindVertexArray(renderer.emptyShape);
 
-  const lightCell = LIGHT_SCALE * view.scale;
-  context.imageSmoothingEnabled = true;
-  context.drawImage(lightCanvas,
-    view.x - LIGHT_MARGIN * lightCell, view.y - LIGHT_MARGIN * lightCell,
-    lightWidth * lightCell, lightHeight * lightCell);
-  // In very small windows a cell is smaller than a pixel. Averaging the cells then
-  // keeps thin lines visible.
-  context.imageSmoothingEnabled = view.scale < 1;
-  context.drawImage(gridCanvas, view.x, view.y, view.width, view.height);
+  uploadTexture(UNITS.light, lightWidth, lightHeight, gl.RGBA, gl.UNSIGNED_BYTE, lightBytes);
+  if (hasLiquid) {
+    uploadTexture(UNITS.pools, poolWidth, poolHeight, gl.RG, gl.FLOAT, pools);
+    updateSurface();
+    uploadTexture(UNITS.waves, WAVE_COUNT, 1, gl.RG, gl.FLOAT, surfaceData);
+    blurChangedChunks();
+    runProgram(renderer.liquids, targets.liquids, halfWidth, halfHeight);
+  }
 
-  if (cursor && isInside(Math.floor(cursor.x), Math.floor(cursor.y)) &&
-    (!isIdle || drawingPointer !== null)) drawBrushOutline();
+  const { uniforms } = screenProgram;
+  gl.useProgram(screenProgram.program);
+  gl.uniform2f(uniforms.view, view.x, view.y);
+  gl.uniform2f(uniforms.cellsPerPixel, WIDTH / view.width, HEIGHT / view.height);
+  gl.uniform1f(uniforms.canvasHeight, canvas.height);
+  gl.uniform1i(uniforms.hasLiquid, hasLiquid ? 1 : 0);
+  runProgram(screenProgram, null, canvas.width, canvas.height);
+
+  const hasOutline = cursor !== null && (!isIdle || drawingPointer !== null) &&
+    isInside(Math.floor(cursor.x), Math.floor(cursor.y));
+  if (hasOutline) drawOutline();
+  if (bubbles.length > 0) drawBubbles();
 }
 
-// Fills the space around the picture with the same background. The glow reaches a
-// little into it.
-function drawSurroundings() {
-  const gradient = context.createLinearGradient(0, view.y, 0, view.y + view.height);
-  gradient.addColorStop(0, `rgb(${BACKGROUND_TOP.join(", ")})`);
-  gradient.addColorStop(1, `rgb(${BACKGROUND_BOTTOM.join(", ")})`);
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, canvas.width, canvas.height);
-}
-
-function drawBrushOutline() {
+// Draws only the square around the circle, not the whole screen.
+function drawOutline() {
+  const x = view.x + cursor.x * view.scale;
+  const y = canvas.height - (view.y + cursor.y * view.scale);
   const radius = Math.max((brushSize / 2) * view.scale, 4);
-  context.beginPath();
-  context.arc(view.x + cursor.x * view.scale, view.y + cursor.y * view.scale,
-    radius, 0, Math.PI * 2);
-  // A dark line under a light one is visible on every material.
-  context.lineWidth = 3;
-  context.strokeStyle = "rgba(0, 0, 0, 0.25)";
-  context.stroke();
-  context.lineWidth = 1.25;
-  context.strokeStyle = "rgba(255, 255, 255, 0.5)";
-  context.stroke();
+  const reach = Math.ceil(radius + 3);
+  gl.bindVertexArray(renderer.emptyShape);
+  gl.useProgram(renderer.outline.program);
+  gl.uniform3f(renderer.outline.uniforms.circle, x, y, radius);
+  gl.enable(gl.BLEND);
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(Math.floor(x) - reach, Math.floor(y) - reach, 2 * reach + 1, 2 * reach + 1);
+  runProgram(renderer.outline, null, canvas.width, canvas.height);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.disable(gl.BLEND);
+}
+
+// Steps 1 and 2, only for chunks where the shape of a liquid has changed.
+function blurChangedChunks() {
+  const { blurRows, blurColumns, targets } = renderer;
+  gl.enable(gl.SCISSOR_TEST);
+  const half = CHUNK_SIZE / 2;
+  for (const [program, target, reach, height, rowSize] of [
+    [blurRows, targets.rows, 0, HEIGHT, CHUNK_SIZE],
+    [blurColumns, targets.amounts, 1, halfHeight, half]]) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    gl.viewport(0, 0, halfWidth, height);
+    gl.useProgram(program.program);
+    for (let y = 0; y < CHUNKS_Y; y++) {
+      // The second step looks into the chunks above and below.
+      const isNeeded = (x) =>
+        reshaped[y * CHUNKS_X + x] !== 0 ||
+        (reach > 0 && y > 0 && reshaped[(y - 1) * CHUNKS_X + x] !== 0) ||
+        (reach > 0 && y < CHUNKS_Y - 1 && reshaped[(y + 1) * CHUNKS_X + x] !== 0);
+      for (let x = 0; x < CHUNKS_X; x++) {
+        if (!isNeeded(x)) continue;
+        const first = x;
+        while (x + 1 < CHUNKS_X && isNeeded(x + 1)) x++;
+        // Two pixels more on both sides, because the first step is that wide.
+        gl.scissor(first * half - 2, y * rowSize, (x - first + 1) * half + 4, rowSize);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+    }
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  reshaped.fill(0);
+}
+
+function drawBubbles() {
+  const { program, uniforms } = renderer.bubbles;
+  bubbles.forEach(({ x, y, size }, i) => bubbleData.set([x, y, size], i * 3));
+  gl.useProgram(program);
+  gl.uniform4f(uniforms.view, view.x, view.y, view.width, view.height);
+  gl.uniform2f(uniforms.canvasSize, canvas.width, canvas.height);
+  gl.bindVertexArray(renderer.bubbleShape);
+  gl.bindBuffer(gl.ARRAY_BUFFER, renderer.bubbleBuffer);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, bubbleData);
+  gl.enable(gl.BLEND);
+  gl.drawArrays(gl.POINTS, 0, bubbles.length);
+  gl.disable(gl.BLEND);
 }
 
 // --- Drawing ---------------------------------------------------------------
@@ -1303,6 +1874,7 @@ const COLOR_CYCLE = 36; // Seconds of pouring for one trip through a palette.
 
 let selectedMaterial = SAND;
 let brushSize = 0; // Diameter in cells, set by the slider.
+let liquidLeft = 0; // Liquid that may still be poured in this step.
 let pourPhase = 0; // Position in the palette, 0 to 1.
 let cursor = null; // { x, y } in cells while the pointer is over the canvas.
 let drawingPointer = null; // Id of the pointer that is drawing.
@@ -1348,7 +1920,12 @@ function drawLine(x1, y1, x2, y2) {
   const length = Math.hypot(x2 - x1, y2 - y1);
   const { spray } = MATERIALS[selectedMaterial];
   if (spray) {
-    const count = length * brushSize * 0.12 * spray;
+    let count = length * brushSize * 0.12 * spray;
+    if (IS_LIQUID[selectedMaterial] !== 0) {
+      // Spread a limited amount along the line, no matter how fast the mouse is.
+      count = Math.min(count, liquidLeft);
+      liquidLeft -= count;
+    }
     sprayLine(selectedMaterial, brushSize, x1, y1, x2, y2, count, pourPhase);
     return;
   }
@@ -1362,7 +1939,9 @@ function drawLine(x1, y1, x2, y2) {
 function pour() {
   const { spray } = MATERIALS[selectedMaterial];
   const { x, y } = cursor;
-  if (spray) sprayLine(selectedMaterial, brushSize, x, y, x, y, brushSize * UNIT * spray, pourPhase);
+  const amount = brushSize * UNIT * spray;
+  liquidLeft = amount * 1.5;
+  if (spray) sprayLine(selectedMaterial, brushSize, x, y, x, y, amount, pourPhase);
   else fillCircle(x, y);
   pourPhase = (pourPhase + 1 / (COLOR_CYCLE * 60)) % 1;
 }
@@ -1575,6 +2154,8 @@ function frame(now) {
     if (autoMode) updateAuto();
     step();
     updateWaves();
+    updateBubbles();
+    effectTime += STEP_TIME / 1000;
     // Overloaded: run in slow motion instead of dropping more and more frames.
     if (performance.now() - start > STEP_BUDGET) unsimulatedTime = 0;
   }
@@ -1586,4 +2167,9 @@ function frame(now) {
   drawScreen();
 }
 
-requestAnimationFrame(frame);
+if (gl) {
+  createRenderer();
+  requestAnimationFrame(frame);
+} else {
+  document.body.textContent = "This simulation needs a browser with WebGL 2.";
+}
