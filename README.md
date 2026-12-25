@@ -55,7 +55,8 @@ refreshes. In `step()`:
      rolls until friction stops it.
    - **Water** flows toward the nearest lower spot. If there is none it stays
      still, so a level surface does not jitter. Pressure pushes it out of open
-     sides faster the higher it stands, so tall columns collapse quickly.
+     sides at every height, faster the deeper it is. So it pours over the edge of
+     a wall or out of a hole.
    - Only particles that are `grounded`, with no gap below them down to the floor
      or a wall, can carry others. Particles in mid-air never do, even if they
      block each other, so nothing piles up in the air.
@@ -65,8 +66,9 @@ refreshes. In `step()`:
    sinks through water. Each particle takes one turn per step.
 
 After that, `levelPools()` evens out the surface of every moving pool by taking
-particles from its highest columns to its lowest ones. While you move the mouse,
-only a limited amount of water is poured per step.
+particles from its highest columns to its lowest ones. Only water that is really
+connected counts as one pool, so nothing passes through walls. While you move the
+mouse, only a limited amount of water is poured per step.
 
 The grid is divided into chunks of 16x16 cells. Chunks where nothing happens are
 skipped until something moves in or next to them. In the other chunks, particles
@@ -87,7 +89,7 @@ simulation runs in slow motion instead of dropping frames.
   of settled sand.
 - Blue is reserved for water. No sand palette uses it.
 
-### Water and WebGL
+### Water, stone and WebGL
 
 The final picture is put together on the graphics card with WebGL 2, in this order:
 
@@ -99,10 +101,15 @@ The final picture is put together on the graphics card with WebGL 2, in this ord
    deeper blue below, with slowly moving light, rays, a soft sheen and the glow of
    the sand. Falling water gets bright edges and moving streaks. Steps 1 and 2 are
    smooth, so half the size of the grid is enough for them.
-3. `SCREEN` runs for every pixel of the screen. It cuts a sharp edge around the
-   liquid and combines it with the background, the glow and the grains. Grains are
+3. `STONE_ROWS`, `STONE_COLUMNS` and `STONE_PICTURE` draw the walls as stone, with
+   smooth outlines, lighter tops and darker undersides. They only run where a wall
+   was drawn or erased, and the result is kept. Its pattern, `STONE_SURFACE`, is
+   drawn once at the start, so it never moves or flickers.
+4. `getScreenShader()` returns the shader that runs for every pixel of the screen. It
+   cuts a sharp edge around the liquid and combines it with the background, the
+   glow, the stone and the grains. Sand lights up the stone close to it. Grains are
    drawn last, so they keep their full color under water.
-4. `BUBBLES` draws the bubbles that rise where sand falls in, and `OUTLINE` draws the
+5. `BUBBLES` draws the bubbles that rise where sand falls in, and `OUTLINE` draws the
    circle around the brush.
 
 Waves, ripples and bubbles are only drawn. They do not take part in the physics, so
@@ -126,6 +133,7 @@ example, oil that floats on water, and snow:
 | `density` | Particles push aside anything less dense. Empty space is 0, water 1, sand 2. |
 | `glow` | `true` makes particles shine while they fall and keep a soft glow after they settle. |
 | `liquid` | `true` draws the material as one smooth body with moving light. |
+| `stone` | `true` draws the material as smooth rock in a mix of its two colors. |
 | `spray` | How much the brush pours. Leave it out to draw a solid shape. |
 | `splash` | Optional. Chance (0 to 1) that a particle bounces after a hard landing. |
 | `spread` | Liquids only. How far they can flow sideways per step, in units. |
