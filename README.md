@@ -41,6 +41,22 @@ Steam, smoke and embers have no button. They appear when materials react:
 | Water touches a firework | The fuse goes out. It works again when it is dry. |
 | Steam cools down | It fades, and sometimes turns back into drops of water. |
 
+## Forces
+
+The tools in the "Forces" group move loose materials instead of drawing them.
+
+- **Wind**: drag to blow things in that direction. Faster drags blow harder. Liquids come off in
+  drops.
+- **Vortex**: hold to swirl everything around the cursor in a glowing spiral. When you let go, it
+  flies outward a little and falls.
+- **Black hole**: hold to pull things in and swallow them for good. When you let go, it closes with
+  a soft burst that returns up to half of the swallowed sand, but only some of a very large amount.
+
+They move sand, water, lava, seeds, fire, smoke and steam. Walls, wood and vines stay where they
+are, and what is behind a wall is not reached. Fireworks that are not lit are only pushed a little.
+The brush size sets how far a force reaches, and it gets weaker toward the edge. Only the black hole
+removes anything.
+
 ## Controls
 
 The panel on the left holds all buttons. On an upright phone, it is a strip at the bottom that
@@ -48,13 +64,14 @@ scrolls sideways. It never covers the simulation.
 
 | Control | What it does |
 | --- | --- |
-| Click or touch and drag | Draw with the selected material. Hold still to keep pouring. |
+| Click or touch and drag | Draw with the selected material, or use the selected force. Hold still to keep going. |
 | Sand, Firework | Select the material and choose its colors in a small menu. |
 | Eraser | Remove anything. The part of a vine above a cut withers. |
-| Brush | Set the brush size. Fireworks do not need it. |
+| Wind, Vortex, Black hole | Move materials, see Forces. A circle shows how far they reach. |
+| Brush | Set the size of the brush and the reach of the forces. Fireworks do not need it. |
 | Background | Choose what is behind the simulation. |
 | Auto | Let streams of sand pour by themselves. |
-| Pause / Play | Stop and continue. You can still draw while it is paused. |
+| Pause / Play | Stop and continue. You can still draw while it is paused, but forces do nothing. |
 | Clear | Empty the screen. |
 | Full | Enter or leave fullscreen. |
 | F key | Show or hide the FPS counter. |
@@ -103,4 +120,4 @@ example, this lets lava slowly melt walls:
 ```
 
 The comments above both lists explain all other options. Backgrounds work the same way: each one is
-an entry in the `BACKGROUNDS` list.
+an entry in the `BACKGROUNDS` list. The tools for forces are in the `FORCES` list.

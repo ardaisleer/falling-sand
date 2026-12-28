@@ -61,10 +61,12 @@ canvas {
 /* --- Panel --- */
 
 .panel {
+  /* All rows of buttons together fill the panel, but they never get too small to read. */
+  --row: clamp(33px, calc((100vh - 126px) / 15), 58px);
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   width: calc(84px + env(safe-area-inset-left));
   padding: 8px 6px 8px calc(6px + env(safe-area-inset-left));
   overflow: hidden auto;
@@ -126,7 +128,7 @@ button[aria-expanded="true"] {
 
 .materials button {
   position: relative;
-  height: clamp(41px, 5.6vh, 58px);
+  height: var(--row);
 }
 
 /* A bright bar at the edge marks the active material. */
@@ -159,6 +161,18 @@ button[aria-expanded="true"] {
   width: 24px;
   height: 24px;
   margin: -1px 0;
+}
+
+.force-group {
+  flex: none;
+  border-top: 1px solid var(--line);
+}
+
+.label {
+  display: block;
+  padding: 6px 6px 4px;
+  color: var(--text-dim);
+  font-size: 11px;
 }
 
 .brush {
@@ -207,7 +221,7 @@ button[aria-expanded="true"] {
 }
 
 #background {
-  height: 44px;
+  height: min(var(--row), 44px);
 }
 
 .controls {
@@ -217,7 +231,7 @@ button[aria-expanded="true"] {
 }
 
 .controls button {
-  height: 40px;
+  height: min(var(--row), 40px);
 }
 
 .play-icon,
@@ -229,9 +243,60 @@ button[aria-expanded="true"] {
   display: inline;
 }
 
+/* Small laptops. */
+@media (max-height: 799px) and (min-height: 481px) {
+  .panel button {
+    gap: 1px;
+  }
+
+  .icon {
+    margin: -3px;
+    scale: 0.76;
+  }
+
+  .panel svg {
+    width: 17px;
+    height: 17px;
+  }
+}
+
+/* Very small laptops, or many toolbars in the browser. */
+@media (max-height: 640px) and (min-height: 481px) {
+  .panel {
+    --row: clamp(30px, calc((100vh - 112px) / 15), 58px);
+    gap: 4px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .panel button {
+    font-size: 10.5px;
+  }
+
+  .label {
+    padding: 4px 6px 2px;
+  }
+
+  .brush {
+    gap: 2px 0;
+    padding: 5px 6px 0;
+  }
+
+  .icon {
+    margin: -4.5px;
+    scale: 0.7;
+  }
+
+  .panel svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+
 @media (min-height: 900px) and (min-width: 601px) {
   .panel button,
-  .brush {
+  .brush,
+  .label {
     font-size: 12px;
   }
 
@@ -357,6 +422,10 @@ button[aria-expanded="true"] {
     height: 48px;
   }
 
+  #forces button {
+    width: 60px;
+  }
+
   #background {
     width: 74px;
   }
@@ -374,6 +443,16 @@ button[aria-expanded="true"] {
     right: 7px;
     top: 14px;
     rotate: -45deg;
+  }
+
+  .force-group {
+    padding-left: 6px;
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+
+  .label {
+    display: none;
   }
 
   .brush {
@@ -397,6 +476,7 @@ button[aria-expanded="true"] {
 /* On its side, the panel stays on the left, is narrower and scrolls up and down. */
 @media (max-height: 480px) {
   .panel {
+    --row: 41px;
     width: calc(70px + env(safe-area-inset-left));
     padding: 4px 4px 4px calc(4px + env(safe-area-inset-left));
   }

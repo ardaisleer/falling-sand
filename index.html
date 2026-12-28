@@ -14,6 +14,12 @@
     <!-- These buttons are created in main.js from the MATERIALS list. -->
     <div id="materials" class="materials" role="group" aria-label="Material"></div>
 
+    <!-- From the FORCES list. -->
+    <div class="force-group">
+      <span id="forces-label" class="label">Forces</span>
+      <div id="forces" class="materials" role="group" aria-labelledby="forces-label"></div>
+    </div>
+
     <label id="brush" class="brush">
       <span>Brush</span>
       <output id="brush-value" for="brush-size">8</output>
@@ -46,7 +52,7 @@
     </div>
   </div>
 
-  <canvas id="canvas" role="img" aria-label="Falling sand simulation. Click and drag to draw."></canvas>
+  <canvas id="canvas" role="img" aria-label="Falling sand simulation. Click and drag to draw or to move things."></canvas>
   <output id="fps" class="fps" hidden></output>
 
   <!-- Small menus that open next to their button. Filled in main.js. -->

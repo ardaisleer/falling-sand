@@ -509,7 +509,7 @@ const heat = new Float32Array(CELL_COUNT);
 const velocityX = new Float32Array(CELL_COUNT); // Cells per step.
 const velocityY = new Float32Array(CELL_COUNT);
 const grounded = new Uint8Array(CELL_COUNT); // 1 if there is no gap below, down to the floor.
-const moved = new Uint8Array(CELL_COUNT); // 1 if the particle had its turn this step.
+const moved = new Uint8Array(CELL_COUNT); // 1 if the particle had its turn this step. See also HELD.
 
 // The grid is split into chunks, and chunks where nothing happens are skipped.
 const CHUNK_SHIFT = 4; // "x >> CHUNK_SHIFT" is a fast way to divide by the size.
@@ -576,6 +576,9 @@ function clearGrid() {
   puffsOfKind.fill(0);
   clearPlants();
   clearFireworks();
+  force = null;
+  wave = null;
+  forceGlow = 0;
   hasStone = false; // Set again as soon as they are drawn.
   hasLava = false;
   awakeNext.fill(1);
@@ -1244,6 +1247,7 @@ function step() {
   for (let i = 0; i < redraw.length; i++) redraw[i] |= awake[i];
   awakeNext.fill(0);
   moved.fill(0, topRow * WIDTH);
+  updateForce();
 
   // Bottom to top, so a falling column moves together.
   for (let y = HEIGHT - 1; y >= topRow; y--) {
@@ -1260,8 +1264,9 @@ function step() {
         const x = leftToRight ? first + j : last - j;
         const index = y * WIDTH + x;
         const id = cells[index];
-        if (id === EMPTY || moved[index] !== 0) continue;
+        if (id === EMPTY || moved[index] === 1) continue;
         const turns = TURNS[id]; // 0 if it does not react.
+        if (moved[index] === HELD && turns === 0) continue; // A force carries it, so it cannot fall.
         if (turns !== 0) {
           if (((x + y * 2 + stepCount) & (turns - 1)) === 0) {
             if (react(x, y, index, id)) continue;
@@ -1272,6 +1277,7 @@ function step() {
             awakeNext[chunkRow + chunkX] = 1;
           }
         }
+        if (moved[index] === HELD) continue;
         if (isStuck(x, y, index)) continue;
         if (FLOW[id] < 1 && grounded[index] !== 0 && Math.random() > getFlow(id, index)) {
           wake(x, y); // Thick liquids skip most of their turns.
@@ -2968,12 +2974,13 @@ const glintX = new Float32Array(MAX_GLINTS); // Where they are now.
 const glintY = new Float32Array(MAX_GLINTS);
 const glintColor = new Uint16Array(MAX_GLINTS); // Position in colorTable.
 const glintInto = new Uint8Array(MAX_GLINTS); // What it becomes at its end.
-const glintIsSpark = new Uint8Array(MAX_GLINTS); // 1 for the sparks of a burst.
+const glintIsSpark = new Uint8Array(MAX_GLINTS); // 1 for the sparks of a burst, 2 if they light nothing.
 let glintCount = 0;
 
 // Speeds are in cells per second here.
 function addGlint({
   x, y, speedX, speedY, life, trail, drag, drift, size, color, keep = 0, colorPosition = -1, turnsInto = EMPTY,
+  isHot = true,
 }) {
   if (glintCount === MAX_GLINTS) return;
   const i = glintCount++;
@@ -2983,7 +2990,7 @@ function addGlint({
   glintY[i] = y;
   glintColor[i] = Math.max(colorPosition, 0);
   glintInto[i] = turnsInto;
-  glintIsSpark[i] = colorPosition >= 0 ? 1 : 0;
+  glintIsSpark[i] = colorPosition < 0 ? 0 : isHot ? 1 : 2;
 }
 
 function removeGlint(i) {
@@ -3025,7 +3032,7 @@ function updateGlints() {
     const x = glintX[i] | 0;
     const y = glintY[i] | 0;
     addLight(lightPulses, x, y, glintColor[i] * 3, 0.0065 * getGlintBrightness(age / life));
-    if (canLight) touchCell(SPARK, x, y);
+    if (canLight && glintIsSpark[i] === 1) touchCell(SPARK, x, y);
   }
 }
 
@@ -3044,7 +3051,11 @@ function moveGlint(i, x, y) {
     const nextY = mix(startY, y, part / steps);
     const cellX = Math.floor(nextX);
     const cellY = Math.floor(nextY);
-    if (!isInside(cellX, cellY) || cells[cellY * WIDTH + cellX] !== EMPTY) return false;
+    if (!isInside(cellX, cellY)) return false;
+    const index = cellY * WIDTH + cellX;
+    // The sand that a black hole returns also flies past what is still falling.
+    const isBlocked = glintIsSpark[i] === 2 ? isSolid(cells[index]) || grounded[index] !== 0 : cells[index] !== EMPTY;
+    if (isBlocked) return false;
     glintX[i] = nextX;
     glintY[i] = nextY;
   }
@@ -3052,21 +3063,27 @@ function moveGlint(i, x, y) {
 }
 
 // A spark turns into a few grains that fall on with its color.
+const SPARK_CELLS = []; // Distances from its middle.
+for (let y = -Math.ceil(UNIT); y <= Math.ceil(UNIT); y++) {
+  for (let x = -Math.ceil(UNIT); x <= Math.ceil(UNIT); x++) {
+    if (x ** 2 + y ** 2 <= (0.95 * UNIT) ** 2) SPARK_CELLS.push([x, y]);
+  }
+}
+
 function settleGlint(i) {
-  const radius = 0.95 * UNIT;
-  const reach = Math.ceil(radius);
-  const centerX = Math.floor(glintX[i]);
-  const centerY = Math.floor(glintY[i]);
-  for (let y = centerY - reach; y <= centerY + reach; y++) {
-    for (let x = centerX - reach; x <= centerX + reach; x++) {
-      const index = y * WIDTH + x;
-      if ((x - centerX) ** 2 + (y - centerY) ** 2 > radius * radius) continue;
-      if (!isInside(x, y) || cells[index] !== EMPTY) continue;
-      setCell(x, y, glintInto[i]);
-      if (glintInto[i] === SAND) colorIndex[index] = glintColor[i];
-      velocityX[index] = randomSpread() * 0.25 * UNIT;
-      velocityY[index] = randomBetween(0.1, 0.5) * UNIT;
-    }
+  if (glintIsSpark[i] === 2) {
+    returnGrains(Math.floor(glintX[i]), Math.floor(glintY[i]), glintColor[i]);
+    return;
+  }
+  for (const [wayX, wayY] of SPARK_CELLS) {
+    const x = Math.floor(glintX[i]) + wayX;
+    const y = Math.floor(glintY[i]) + wayY;
+    const index = y * WIDTH + x;
+    if (!isInside(x, y) || cells[index] !== EMPTY) continue;
+    setCell(x, y, glintInto[i]);
+    if (glintInto[i] === SAND) colorIndex[index] = glintColor[i];
+    velocityX[index] = randomSpread() * 0.25 * UNIT;
+    velocityY[index] = randomBetween(0.1, 0.5) * UNIT;
   }
 }
 
@@ -3074,11 +3091,11 @@ function settleGlint(i) {
 const MAX_BURST_LIGHTS = 4;
 const BURST_LIGHT_TIME = 1; // Seconds.
 const BURST_LIGHT_RADIUS = 120 * UNIT;
-const burstLights = []; // { x, y, color, age }
+const burstLights = []; // { x, y, color, age, strength }
 
-function getBurstStrength({ age }) {
+function getBurstStrength({ age, strength = 1 }) {
   const part = Math.min(age / 0.12, 1);
-  return part * part * (3 - 2 * part) * Math.max(1 - age / BURST_LIGHT_TIME, 0) ** 2;
+  return strength * part * part * (3 - 2 * part) * Math.max(1 - age / BURST_LIGHT_TIME, 0) ** 2;
 }
 
 function updateBurstLights() {
@@ -3094,6 +3111,704 @@ function updateBurstLights() {
     if (burstLight.age >= BURST_LIGHT_TIME) burstLights.splice(i, 1);
   }
   while (burstLights.length > MAX_BURST_LIGHTS) burstLights.shift();
+}
+
+// --- Forces ----------------------------------------------------------------
+
+// Tools that move loose materials instead of drawing them. They reach a circle around the cursor.
+// Walls and wood stay where they are, and what is behind them is not reached.
+//
+//   colors  Two colors for the icon.
+//   icon    Its shape, like in MATERIALS.
+//   update  Called once per step while it works.
+//   getFlow Speed for puffs and rockets at one place, in cells per step. Stored in "flow".
+//   end     Called once after the button was released. Without it, the force fades out slowly.
+//   look    What is drawn around the cursor, see FORCE_LIGHT.
+const FORCES = [
+  {
+    name: "Wind", colors: [[190, 240, 255], [96, 170, 235]], update: blow, getFlow: getWind,
+    icon: "M2 7.2H13.2A2 2 0 1 0 11.3 4.6H9.4A3.8 3.8 0 1 1 13.2 9.1H2ZM2 11.1H18.4A3.6 3.6 0 1 1 14.9 15.6H16.8A1.7 1.7 0 1 0 18.4 13H2ZM2 15H9.6A3.2 3.2 0 1 1 6.5 19H8.4A1.3 1.3 0 1 0 9.6 16.9H2Z",
+  },
+  {
+    name: "Vortex", colors: [[110, 255, 214], [150, 110, 255]], update: swirl, getFlow: getSwirl, end: fling, look: 1,
+    icon: "M12 2A10 10 0 0 1 22 12H19.8A7.8 7.8 0 0 0 12 4.2ZM22 12A8 8 0 0 1 14 20V17.8A5.8 5.8 0 0 0 19.8 12ZM14 20A8 8 0 0 1 6 12H8.2A5.8 5.8 0 0 0 14 17.8ZM6 12A6 6 0 0 1 12 6V8.2A3.8 3.8 0 0 0 8.2 12ZM12 6A5 5 0 0 1 17 11H14.8A2.8 2.8 0 0 0 12 8.2ZM17 11A3.6 3.6 0 0 1 13.4 14.6V12.4A1.4 1.4 0 0 0 14.8 11ZM2.6 9.5A1.3 1.3 0 1 0 2.61 9.5ZM5.6 18.6A1.3 1.3 0 1 0 5.61 18.6Z",
+  },
+  {
+    name: "Black hole", colors: [[255, 190, 110], [255, 84, 170]], update: devour, getFlow: getPull, look: 2,
+    icon: "M12 5.8A6.2 6.2 0 1 0 12.01 5.8ZM12 7.8A4.2 4.2 0 1 1 11.99 7.8ZM12 1A11 11 0 0 1 23 12C21.8 7.4 17.6 3.6 12 3.2ZM12 23A11 11 0 0 1 1 12C2.2 16.6 6.4 20.4 12 20.8Z",
+  },
+];
+
+// The brush sets how far they reach, but even the smallest one is useful.
+const brushLimit = Number(document.getElementById("brush-size").max) * UNIT;
+const MAX_REACH = Math.ceil(getReach(brushLimit));
+const HELD = 2; // Value in "moved": a force carries it, so it can react but does not fall.
+
+function getReach(size) {
+  return 14 * UNIT + size * 0.5;
+}
+
+// All cells of the largest circle, ring by ring from the center outward and clockwise in every
+// ring. Calculated once.
+const ringStart = new Int32Array(MAX_REACH + 2); // The first cell of each ring.
+const areaX = new Int16Array(4 * (MAX_REACH + 1) ** 2); // Distance from the center.
+const areaY = new Int16Array(areaX.length);
+const areaDirX = new Float32Array(areaX.length); // The same with a length of 1.
+const areaDirY = new Float32Array(areaX.length);
+const areaRing = new Int16Array(areaX.length);
+const areaInner = new Int32Array(areaX.length); // The next cell on the way to the center.
+const areaCell = new Int32Array(areaX.length); // Its index in the grid right now, or -1.
+const areaAt = new Int32Array((2 * MAX_REACH + 1) ** 2).fill(-1); // Position in this list.
+const sightOrder = []; // Every cell comes after the next one on its way to the center.
+prepareArea();
+
+function getAreaIndex(dx, dy) {
+  if (Math.abs(dx) > MAX_REACH || Math.abs(dy) > MAX_REACH) return -1;
+  return areaAt[(dy + MAX_REACH) * (2 * MAX_REACH + 1) + dx + MAX_REACH];
+}
+
+function prepareArea() {
+  const rings = Array.from({ length: MAX_REACH + 1 }, () => []);
+  for (let y = -MAX_REACH; y <= MAX_REACH; y++) {
+    for (let x = -MAX_REACH; x <= MAX_REACH; x++) {
+      const ring = Math.floor(Math.hypot(x, y));
+      if (ring <= MAX_REACH) rings[ring].push({ x, y, angle: Math.atan2(y, x) });
+    }
+  }
+  let count = 0;
+  rings.forEach((ring, radius) => {
+    ringStart[radius] = count;
+    for (const { x, y } of ring.sort((a, b) => a.angle - b.angle)) {
+      areaX[count] = x;
+      areaY[count] = y;
+      areaRing[count] = radius;
+      areaDirX[count] = x / (Math.hypot(x, y) || 1);
+      areaDirY[count] = y / (Math.hypot(x, y) || 1);
+      areaAt[(y + MAX_REACH) * (2 * MAX_REACH + 1) + x + MAX_REACH] = count++;
+    }
+  });
+  ringStart[MAX_REACH + 1] = count;
+  const getSteps = (i) => Math.max(Math.abs(areaX[i]), Math.abs(areaY[i]));
+  for (let i = 0; i < count; i++) {
+    const steps = getSteps(i);
+    const part = steps > 0 ? (steps - 1) / steps : 0;
+    areaInner[i] = getAreaIndex(Math.round(areaX[i] * part), Math.round(areaY[i] * part));
+    (sightOrder[steps] ??= []).push(i);
+  }
+}
+
+// The force that works right now, or fades out after the button was released.
+let force = null;
+let selectedForce = null; // An entry of FORCES, or null while a material is selected.
+let wave = null; // { x, y, radius, color, age } of the ring of light after a black hole has closed.
+let forceGlow = 0; // Above 0 while things may still fly around, see isFlying().
+const FORCE_GLOW_TIME = 90; // Steps.
+const WAVE_TIME = 0.9; // Seconds.
+
+function startForce(kind, { x, y }) {
+  finishForce();
+  force = {
+    kind, x, y, oldX: x, oldY: y, radius: 1, strength: 0, isHeld: true, hasEnded: false,
+    dragX: 0, dragY: 0, windX: 0, windY: 0, // Wind only, in cells per step.
+    turns: new Float32Array(MAX_REACH + 1), // Part of a cell by which each ring still has to turn.
+    // Black holes only. "feeding" is 1 while they swallow a lot.
+    swallowed: 0, feeding: 0, colors: [], tint: [255, 190, 140],
+    streaks: Array.from({ length: STREAKS }, () => [255, 190, 140]),
+  };
+}
+
+function releaseForce() {
+  if (force !== null) force.isHeld = false;
+}
+
+function finishForce() {
+  if (force !== null && force.swallowed > 0) giveBack(force);
+  force = null;
+}
+
+// Runs at the start of every step.
+function updateForce() {
+  if (forceGlow > 0) forceGlow--;
+  if (wave !== null) {
+    wave.age += 1 / 60;
+    if (wave.age >= WAVE_TIME) wave = null;
+  }
+  if (force === null) return;
+  const { kind } = force;
+  if (!force.isHeld && !force.hasEnded) {
+    force.hasEnded = true;
+    if (kind.end) kind.end(force);
+  }
+  // It swells and fades softly.
+  force.strength += force.isHeld ? (1 - force.strength) * 0.07 : -1 / 20;
+  if (force.strength <= 0) {
+    finishForce();
+    return;
+  }
+  if (!force.isHeld && kind.end) return; // It moves nothing any more, only its light fades.
+  force.oldX = force.x;
+  force.oldY = force.y;
+  if (force.isHeld && cursor !== null) followCursor(force);
+  forceGlow = FORCE_GLOW_TIME;
+  force.radius = Math.min(Math.round(getReach(brushSize)), MAX_REACH);
+  kind.update(force);
+}
+
+// Wind is always at the cursor. The others are heavier and glide after it, so what they carry
+// can keep up.
+function followCursor(force) {
+  const wayX = Math.min(Math.max(cursor.x, 0), WIDTH - 1) - force.x;
+  const wayY = Math.min(Math.max(cursor.y, topRow), HEIGHT - 1) - force.y;
+  const distance = Math.hypot(wayX, wayY);
+  const step = force.kind.update === blow ? distance : Math.min(distance * 0.2, 1.6 * UNIT);
+  if (distance === 0) return;
+  force.x += (wayX / distance) * step;
+  force.y += (wayY / distance) * step;
+}
+
+// Finds out which cells can be reached. Returns how many rings are complete, with nothing solid
+// and no edge in the way.
+function surveyArea({ x, y, radius }) {
+  const centerX = Math.floor(x);
+  const centerY = Math.floor(y);
+  const count = ringStart[radius];
+  let i = 0;
+  for (; i < count; i++) {
+    const cellX = centerX + areaX[i];
+    const cellY = centerY + areaY[i];
+    const index = cellY * WIDTH + cellX;
+    if (!isInside(cellX, cellY) || isSolid(cells[index])) break;
+    areaCell[i] = index;
+  }
+  if (i === count) return radius;
+  const complete = areaRing[i];
+
+  // Along the way from the center outward, everything behind something solid is out of reach.
+  for (let steps = 0; steps <= radius; steps++) {
+    for (const i of sightOrder[steps]) {
+      if (i >= count) continue;
+      const cellX = centerX + areaX[i];
+      const cellY = centerY + areaY[i];
+      const index = cellY * WIDTH + cellX;
+      const inner = areaInner[i];
+      areaCell[i] = isInside(cellX, cellY) && !isSolid(cells[index]) &&
+        (i === 0 || (areaCell[inner] >= 0 && isLinked(areaCell[inner], index))) ? index : -1;
+    }
+  }
+  return complete;
+}
+
+// True if there is nothing solid between two cells that are close to each other.
+function isLinked(from, to) {
+  const wayX = (to % WIDTH) - (from % WIDTH);
+  const wayY = Math.floor(to / WIDTH) - Math.floor(from / WIDTH);
+  if (Math.abs(wayX) > 1 || Math.abs(wayY) > 1) {
+    const middle = from + Math.round(wayX / 2) + Math.round(wayY / 2) * WIDTH;
+    return !isSolid(cells[middle]) && (Math.abs(wayX) > 2 || Math.abs(wayY) > 2 || isLinked(from, middle)) && isLinked(middle, to);
+  }
+  return wayX === 0 || wayY === 0 || !isSolid(cells[from + wayX]) || !isSolid(cells[from + wayY * WIDTH]);
+}
+
+// Like wake(), for an index in the grid.
+function wakeCell(index) {
+  const y = (index / WIDTH) | 0;
+  wake(index - y * WIDTH, y);
+}
+
+// From 0 to 1, soft at both ends.
+function ease(value) {
+  const part = Math.min(Math.max(value, 0), 1);
+  return part * part * (3 - 2 * part);
+}
+
+// Moves a particle into an empty cell.
+function carry(from, to) {
+  cells[to] = cells[from];
+  colorIndex[to] = colorIndex[from];
+  heat[to] = heat[from];
+  velocityX[to] = velocityX[from];
+  velocityY[to] = velocityY[from];
+  moved[to] = moved[from];
+  grounded[to] = 0;
+  cells[from] = EMPTY;
+  heat[from] = 0;
+  velocityX[from] = 0;
+  velocityY[from] = 0;
+  moved[from] = 0;
+  grounded[from] = 0;
+  wakeCell(from);
+  wakeCell(to);
+}
+
+// True if there is something above and below, so it neither falls nor needs any other rule.
+function isCovered(index) {
+  return cells[index - WIDTH] !== EMPTY && cells[index + WIDTH] !== EMPTY;
+}
+
+// --- Wind
+
+const WIND_SPEED = 6 * UNIT; // At most.
+const flow = { x: 0, y: 0 };
+
+function getWindStrength(part) {
+  return (1 - part * part) ** 2;
+}
+
+function getWind({ windX, windY }, part) {
+  flow.x = windX * getWindStrength(part) * 0.5;
+  flow.y = windY * getWindStrength(part) * 0.5;
+}
+
+function blow(force) {
+  // Follows the speed of the hand with a little delay.
+  const speed = Math.hypot(force.dragX, force.dragY);
+  const limit = speed > WIND_SPEED ? WIND_SPEED / speed : 1;
+  force.windX += (force.dragX * limit - force.windX) * 0.2;
+  force.windY += (force.dragY * limit - force.windY) * 0.2;
+  force.dragX = 0;
+  force.dragY = 0;
+  const { windX, windY, radius } = force;
+  const wind = Math.hypot(windX, windY);
+  if (wind < 0.1 * UNIT) return;
+
+  // In several places if it has moved far, so fast drags leave no gaps.
+  const { oldX, oldY, x, y } = force;
+  const places = Math.min(Math.ceil(Math.hypot(x - oldX, y - oldY) / (radius * 0.6)) || 1, 6);
+  for (let i = 1; i <= places; i++) {
+    force.x = mix(oldX, x, i / places);
+    force.y = mix(oldY, y, i / places);
+    surveyArea(force);
+    blowArea(force, wind);
+  }
+  raiseDrops(force);
+  pushGuests(force);
+
+  // A few thin streaks show where it blows.
+  const i = (Math.random() * ringStart[Math.ceil(radius * 0.75)]) | 0;
+  if (areaCell[i] < 0 || cells[areaCell[i]] !== EMPTY || Math.random() > (wind / WIND_SPEED) * 0.7) return;
+  addGlint({
+    x: Math.floor(x) + areaX[i], y: Math.floor(y) + areaY[i], speedX: windX * 45, speedY: windY * 45,
+    life: randomBetween(0.35, 0.7), trail: 0.14, drag: 2.5, drift: 0, size: 0.4 * UNIT, color: BREEZE_COLOR,
+  });
+}
+
+function blowArea({ windX, windY, radius }, wind) {
+  const aheadX = Math.abs(windX) > wind * 0.4 ? Math.sign(windX) : 0;
+  const ahead = aheadX + (Math.abs(windY) > wind * 0.4 ? Math.sign(windY) : 0) * WIDTH;
+  for (let ring = 0; ring < radius; ring++) {
+    const strength = getWindStrength(ring / radius);
+    if (strength * wind < 0.2 * UNIT) break; // Too weak to lift anything.
+    for (let i = ringStart[ring]; i < ringStart[ring + 1]; i++) {
+      const index = areaCell[i];
+      if (index < 0) continue;
+      const id = cells[index];
+      if (id === EMPTY) continue;
+      // It only gets hold of what lies open.
+      const x = index % WIDTH;
+      const isOpen = cells[index - WIDTH] === EMPTY ||
+        (x + aheadX >= 0 && x + aheadX < WIDTH && cells[index + ahead] === EMPTY);
+      if (!isOpen) continue;
+      const gust = strength * randomBetween(0.6, 1.3);
+      if (grounded[index] !== 0) {
+        if (IS_LIQUID[id] !== 0) {
+          const chance = (0.02 * strength * wind) / WIND_SPEED;
+          if (Math.random() < chance * Math.sqrt(FLOW[id])) throwDrop(index, windX, windY, strength);
+          continue;
+        }
+        // Grains lie side by side, so they first have to jump up before they can fly away.
+        if (Math.random() > strength * 0.7) continue;
+        const jump = gust * randomBetween(0.3, 1);
+        velocityX[index] = windX * jump * 0.4;
+        velocityY[index] = Math.min(windY * gust, 0) - wind * jump;
+        wakeCell(index);
+        continue;
+      }
+      // What flies already is carried along. Drops stay together, because all their cells do the same.
+      const push = IS_LIQUID[id] !== 0 ? strength : gust;
+      velocityX[index] += (windX * push - velocityX[index]) * (IS_LIQUID[id] !== 0 ? 0.06 : 0.2);
+      velocityY[index] += windY * push * 0.2 - GRAVITY * push * 0.7;
+      velocityY[index] = Math.max(velocityY[index], -WIND_SPEED);
+      wakeCell(index);
+    }
+  }
+}
+
+// Liquids are heavy, so they come off in whole drops. Single cells would be too small to be seen.
+function throwDrop(index, windX, windY, strength) {
+  const id = cells[index];
+  const x = index % WIDTH;
+  const y = Math.floor(index / WIDTH);
+  if (isCrust(id, index)) return;
+  const radius = randomBetween(1.2, 2.4) * UNIT;
+  const rise = Math.ceil(2 * radius) + 1;
+  const jump = strength * randomBetween(0.3, 0.6);
+  const speedX = windX * strength * 0.4;
+  const speedY = Math.max(windY * strength, -WIND_SPEED / 2) - Math.hypot(windX, windY) * jump;
+  for (let wayY = 0; wayY <= 2 * radius; wayY++) {
+    const width = Math.sqrt(Math.max(radius ** 2 - (wayY - radius) ** 2, 0));
+    for (let cellX = Math.ceil(x - width); cellX <= x + width; cellX++) {
+      const fromY = y + wayY;
+      const toY = fromY - rise;
+      if (!isInside(cellX, fromY) || !isInside(cellX, toY)) continue;
+      const from = fromY * WIDTH + cellX;
+      const to = toY * WIDTH + cellX;
+      if (cells[from] !== id || cells[to] !== EMPTY || isWallBetween(x, y, cellX, toY)) continue;
+      carry(from, to);
+      velocityX[to] = speedX;
+      velocityY[to] = Math.min(speedY, 0);
+    }
+  }
+  addRipple(x, 0.3);
+}
+
+// Moves the drops that rise. The usual rules begin with the lowest cells, which would push against
+// the ones above them and break up the drop. Here, those in front move first.
+function raiseDrops({ x, y, radius, windX }) {
+  const reach = radius + Math.ceil(20 * UNIT);
+  const left = Math.max(Math.floor(x) - reach, 0);
+  const right = Math.min(Math.floor(x) + reach, WIDTH - 1);
+  const bottom = Math.min(Math.floor(y) + reach, HEIGHT - 1);
+  const rounding = (stepCount * 0.618) % 1; // The same for all cells of a drop.
+  for (let cellY = Math.max(Math.floor(y) - reach, topRow); cellY <= bottom; cellY++) {
+    for (let i = 0; i <= right - left; i++) {
+      const cellX = windX > 0 ? right - i : left + i;
+      const from = cellY * WIDTH + cellX;
+      if (IS_LIQUID[cells[from]] === 0 || grounded[from] !== 0 || moved[from] !== 0 || velocityY[from] >= 0) continue;
+      const wayX = Math.floor(velocityX[from] + rounding);
+      const wayY = Math.floor(velocityY[from] + rounding);
+      const steps = Math.max(Math.abs(wayX), Math.abs(wayY));
+      let to = from;
+      for (let step = 1; step <= steps; step++) {
+        const nextX = cellX + Math.round((wayX * step) / steps);
+        const nextY = cellY + Math.round((wayY * step) / steps);
+        const next = nextY * WIDTH + nextX;
+        if (!isInside(nextX, nextY) || cells[next] !== EMPTY || !isLinked(to, next)) break;
+        to = next;
+      }
+      if (to !== from) carry(from, to);
+      velocityY[to] += GRAVITY;
+      moved[to] = HELD;
+      wakeCell(to);
+    }
+  }
+}
+
+const BREEZE_COLOR = [120, 150, 170];
+
+// --- Vortex
+
+const SWIRL_SPEED = 2.1 * UNIT; // Cells per step, at most.
+const SWIRL_TURN = 0.115; // Radians per step, at most. This is a little more than one turn per second.
+
+function getGrip(part) {
+  return 1 - ease((part - 0.55) / 0.45);
+}
+
+function getSwirlSpeed({ radius, strength }, part) {
+  return Math.min(SWIRL_SPEED, part * radius * SWIRL_TURN) * getGrip(part) * strength;
+}
+
+function getSwirl(force, part, directionX, directionY) {
+  const speed = getSwirlSpeed(force, part);
+  const inward = speed * 0.25;
+  flow.x = -directionY * speed - directionX * inward;
+  flow.y = directionX * speed - directionY * inward;
+}
+
+const ringId = new Uint8Array(8 * MAX_REACH + 8); // One ring while it turns.
+const ringColor = new Uint16Array(ringId.length);
+const ringHeat = new Float32Array(ringId.length);
+
+function swirl(force) {
+  const { radius, strength, turns } = force;
+  const complete = surveyArea(force);
+  // Ring by ring, the inner ones faster. This winds everything up into a spiral.
+  for (let ring = 1; ring < radius; ring++) {
+    const speed = getSwirlSpeed(force, ring / radius);
+    if (speed < 0.05) continue;
+    turns[ring] += speed;
+    const steps = Math.floor(turns[ring]);
+    turns[ring] -= steps;
+    const hold = ease((getGrip(ring / radius) * strength - 0.03) / 0.25);
+    if (ring < complete) turnRing(ring, steps, speed, hold);
+    else turnParts(ring, steps, speed, hold);
+  }
+  // It draws things in, fast at its edge and slower and slower further in.
+  for (let i = ringStart[Math.ceil(radius * 0.2)]; i < ringStart[radius]; i++) {
+    const index = areaCell[i];
+    if (index < 0 || moved[index] !== HELD) continue;
+    const inner = areaCell[areaInner[i]];
+    if (inner < 0 || cells[inner] !== EMPTY) continue;
+    if (Math.random() < 0.9 * (areaRing[i] / radius - 0.2) ** 1.5 * strength) carry(index, inner);
+  }
+  pushGuests(force);
+  if (isInside(Math.floor(force.x), Math.floor(force.y))) {
+    addColor(lightPulses, force.x, force.y, force.kind.colors[0], 0.03 * strength);
+  }
+}
+
+// Gives a particle the speed of its ring. Where the force is weak, some of them fall out.
+function spin(i, index, speed, hold) {
+  velocityX[index] = -areaDirY[i] * speed;
+  velocityY[index] = areaDirX[i] * speed;
+  grounded[index] = 0;
+  moved[index] = hold >= 1 || isCovered(index) || Math.random() < hold ? HELD : 0;
+  wakeCell(index);
+}
+
+// Turns a whole ring by some cells. Everything only changes places, so nothing can get lost, and
+// it also works when there is no empty cell at all.
+function turnRing(ring, steps, speed, hold) {
+  const start = ringStart[ring];
+  const length = ringStart[ring + 1] - start;
+  if (steps === 0) {
+    for (let i = start; i < start + length; i++) {
+      if (cells[areaCell[i]] !== EMPTY) spin(i, areaCell[i], speed, hold);
+    }
+    return;
+  }
+  let isEmpty = true;
+  for (let i = 0; i < length; i++) {
+    const index = areaCell[start + i];
+    ringId[i] = cells[index];
+    ringColor[i] = colorIndex[index];
+    ringHeat[i] = heat[index];
+    if (ringId[i] !== EMPTY) isEmpty = false;
+  }
+  if (isEmpty) return;
+  for (let i = 0; i < length; i++) {
+    const to = start + ((i + steps) % length);
+    const index = areaCell[to];
+    cells[index] = ringId[i];
+    colorIndex[index] = ringColor[i];
+    heat[index] = ringHeat[i];
+    if (ringId[i] !== EMPTY) {
+      spin(to, index, speed, hold);
+      continue;
+    }
+    velocityX[index] = 0;
+    velocityY[index] = 0;
+    grounded[index] = 0;
+    moved[index] = 0;
+    wakeCell(index);
+  }
+}
+
+// The same if something is in the way: particles only go on where the next cells are empty. What
+// cannot go on falls.
+function turnParts(ring, steps, speed, hold) {
+  const start = ringStart[ring];
+  const length = ringStart[ring + 1] - start;
+  const at = (i) => areaCell[start + (i % length)];
+  let first = 0; // Begin behind an obstacle, so whatever is in front moves first.
+  while (first < length && at(first) >= 0) first++;
+  for (let i = first + length - 1; i >= first; i--) {
+    const from = at(i);
+    if (from < 0 || cells[from] === EMPTY || moved[from] !== 0) continue;
+    let to = i;
+    while (to < i + steps) {
+      const next = at(to + 1);
+      if (next < 0 || cells[next] !== EMPTY || !isLinked(at(to), next)) break;
+      to++;
+    }
+    if (to === i && steps > 0) continue;
+    if (to !== i) carry(from, at(to));
+    spin(start + (to % length), at(to), speed, hold);
+  }
+}
+
+// Lets everything go. It flies on and outward a little.
+function fling(force) {
+  if (force.strength < 0.1) return;
+  surveyArea(force);
+  for (let ring = 1; ring < force.radius; ring++) {
+    const speed = 1.7 * UNIT * getGrip(ring / force.radius) * force.strength;
+    for (let i = ringStart[ring]; i < ringStart[ring + 1]; i++) {
+      const index = areaCell[i];
+      if (index < 0 || cells[index] === EMPTY || grounded[index] !== 0) continue;
+      const push = speed * randomBetween(0.5, 1.3);
+      velocityX[index] = velocityX[index] * 0.7 + areaDirX[i] * push;
+      velocityY[index] = velocityY[index] * 0.7 + areaDirY[i] * push - 0.3 * UNIT;
+      wakeCell(index);
+    }
+  }
+}
+
+// --- Black hole
+
+const PULL_SPEED = 2.4 * UNIT; // Cells per step at its edge.
+const CORE = 0.17; // Radius of the black center, as a part of its reach.
+const RETURNED = 0.5; // Part of the swallowed sand that comes back, at most.
+const MAX_RETURNED = 260; // Sparks.
+const MAX_REMEMBERED = 240; // Colors of swallowed sand.
+const STREAKS = 6; // Colors of the streaks around it.
+
+function getPullSpeed(part) {
+  return PULL_SPEED * ease((1 - part) / 0.8);
+}
+
+function getPull({ strength }, part, directionX, directionY) {
+  const speed = getPullSpeed(part) * strength;
+  flow.x = -directionX * speed - directionY * speed * 0.6;
+  flow.y = -directionY * speed + directionX * speed * 0.6;
+}
+
+function devour(force) {
+  const { radius, strength } = force;
+  const complete = surveyArea(force);
+  const core = Math.max(Math.round(radius * CORE * strength), 1);
+  force.feeding *= 0.94;
+  // From the inside out, so there is always room for the next ones.
+  for (let ring = 0; ring < radius; ring++) {
+    const start = ringStart[ring];
+    const length = ringStart[ring + 1] - start;
+    const speed = getPullSpeed(ring / radius) * strength;
+    const hold = ease((speed / PULL_SPEED - 0.03) / 0.15);
+    for (let i = start + length - 1; i >= start; i--) {
+      const index = areaCell[i];
+      if (index < 0 || cells[index] === EMPTY) continue;
+      if (ring < core) {
+        swallow(force, index);
+        continue;
+      }
+      const beside = i === start + length - 1 ? start : i + 1;
+      const isEnclosed = cells[areaCell[areaInner[i]]] !== EMPTY &&
+        (areaCell[beside] < 0 || cells[areaCell[beside]] !== EMPTY);
+      if (isEnclosed && isCovered(index)) {
+        moved[index] = HELD; // Deep inside of something. It can stay asleep.
+        continue;
+      }
+      let to = i;
+      for (let steps = isEnclosed ? 0 : randomRound(speed); steps > 0; steps--) {
+        const inner = areaInner[to];
+        if (cells[areaCell[inner]] !== EMPTY) break;
+        to = inner;
+      }
+      // On the way in, it turns around the center.
+      const first = ringStart[areaRing[to]];
+      const last = ringStart[areaRing[to] + 1] - 1;
+      for (let steps = isEnclosed ? 0 : randomRound(speed * 0.6); steps > 0; steps--) {
+        const next = to === last ? first : to + 1;
+        if (areaCell[next] < 0 || cells[areaCell[next]] !== EMPTY) break;
+        if (areaRing[to] >= complete && !isLinked(areaCell[to], areaCell[next])) break;
+        to = next;
+      }
+      if (to === i) {
+        // No room yet. Where the force is strong, it waits there instead of falling.
+        wakeCell(index);
+        if (hold < 1 && Math.random() >= hold) continue;
+        moved[index] = HELD;
+        velocityX[index] = 0;
+        velocityY[index] = 0;
+        continue;
+      }
+      const target = areaCell[to];
+      carry(index, target);
+      velocityX[target] = (-areaDirX[to] - areaDirY[to] * 0.6) * speed;
+      velocityY[target] = (-areaDirY[to] + areaDirX[to] * 0.6) * speed;
+      moved[target] = Math.random() < hold ? HELD : 0;
+    }
+  }
+  pushGuests(force);
+  for (let i = puffCount - 1; i >= 0; i--) {
+    if (Math.hypot(puffX[i] - force.x, puffY[i] - force.y) < core) removePuff(i);
+  }
+  if (isInside(Math.floor(force.x), Math.floor(force.y))) {
+    addColor(lightPulses, force.x, force.y, force.tint, (0.02 + 0.03 * force.feeding) * strength);
+  }
+}
+
+// Removes a particle for good. Only the colors of some of the sand are remembered.
+function swallow(force, index) {
+  force.feeding = Math.min(force.feeding + 0.02 / UNIT_AREA, 1);
+  if (Math.random() < 0.02) force.streaks[(Math.random() * STREAKS) | 0] = getTableColor(colorIndex[index]);
+  if (cells[index] === SAND) {
+    force.swallowed++;
+    const { colors, swallowed, tint } = force;
+    if (colors.length < MAX_REMEMBERED) colors.push(colorIndex[index]);
+    else if (Math.random() < MAX_REMEMBERED / swallowed) colors[(Math.random() * MAX_REMEMBERED) | 0] = colorIndex[index];
+    const color = getTableColor(colorIndex[index]);
+    for (let i = 0; i < 3; i++) tint[i] += (color[i] - tint[i]) * 0.004; // The ring takes on its color.
+  }
+  removeCell(index % WIDTH, Math.floor(index / WIDTH));
+}
+
+
+// The hole has closed. A part of the sand flies out again. Each spark becomes a few grains.
+function giveBack({ x, y, swallowed, colors, tint }) {
+  const count = Math.min(Math.floor((swallowed * RETURNED) / SPARK_CELLS.length), MAX_RETURNED);
+  const size = mix(18, 46, Math.sqrt(count / MAX_RETURNED)) * UNIT;
+  for (let i = 0; i < count; i++) {
+    const angle = i * 2.4 + randomSpread() * 0.2;
+    const distance = size * Math.sqrt(randomBetween(0.05, 1));
+    const colorPosition = colors[(Math.random() * colors.length) | 0];
+    addGlint({
+      x, y, speedX: Math.cos(angle) * distance * 2.6, speedY: (Math.sin(angle) * 0.9 - 0.2) * distance * 2.6,
+      life: randomBetween(0.9, 1.7), trail: 0.18, drag: 2.6, drift: randomBetween(16, 26) * UNIT, size: UNIT,
+      color: getTableColor(colorPosition), keep: 0.7, colorPosition, turnsInto: SAND, isHot: false,
+    });
+  }
+  if (count === 0) return;
+  if (isInside(Math.floor(x), Math.floor(y))) pushLoose(x, y);
+  // Not more often than fireworks, so quick clicks do not flicker.
+  if (effectTime - lastBurst < BURST_GAP) return;
+  lastBurst = effectTime;
+  burstLights.push({ x, y, color: tint, age: 0, strength: 0.5 });
+  wave = { x, y, radius: size * 1.7, color: tint, age: 0 };
+}
+
+// Puts all grains of a spark into the nearest empty cells.
+function returnGrains(centerX, centerY, color) {
+  let count = SPARK_CELLS.length;
+  for (let i = 0; i < ringStart[Math.ceil(8 * UNIT)] && count > 0; i++) {
+    const x = centerX + areaX[i];
+    const y = centerY + areaY[i];
+    if (!isInside(x, y) || cells[y * WIDTH + x] !== EMPTY || isWallBetween(centerX, centerY, x, y)) continue;
+    setCell(x, y, SAND);
+    colorIndex[y * WIDTH + x] = color;
+    velocityX[y * WIDTH + x] = randomSpread() * 0.25 * UNIT;
+    velocityY[y * WIDTH + x] = randomBetween(0.1, 0.5) * UNIT;
+    count--;
+  }
+}
+
+// --- Puffs and rockets
+
+function pushGuests(force) {
+  const { x, y, radius, kind } = force;
+  const centerX = Math.floor(x);
+  const centerY = Math.floor(y);
+  // Returns false if this place is not reached.
+  const findFlow = (guestX, guestY) => {
+    const i = getAreaIndex(Math.floor(guestX) - centerX, Math.floor(guestY) - centerY);
+    if (i < 0 || i >= ringStart[radius] || areaCell[i] < 0) return false;
+    kind.getFlow(force, Math.hypot(areaX[i], areaY[i]) / radius, areaDirX[i], areaDirY[i]);
+    return true;
+  };
+  for (let i = 0; i < puffCount; i++) {
+    if (!findFlow(puffX[i], puffY[i])) continue;
+    const speedX = mix(puffSpeedX[i], flow.x, 0.3);
+    const speedY = mix(puffSpeedY[i], flow.y, 0.3);
+    const x = Math.floor(puffX[i] + speedX);
+    const y = Math.floor(puffY[i] + speedY);
+    // It is never pushed through something or out of the picture.
+    const isFree = isInside(x, y) && !isWallBetween(Math.floor(puffX[i]), Math.floor(puffY[i]), x, y);
+    puffSpeedX[i] = isFree ? speedX : 0;
+    puffSpeedY[i] = isFree ? speedY : 0;
+  }
+  // Rockets are only pushed gently, and never swallowed.
+  for (const rocket of rockets) {
+    if (rocket.flight !== null || rocket.id === LIT_FIREWORK) continue;
+    if (!findFlow(rocket.x, rocket.y - ROCKET_HEIGHT / 2)) continue;
+    const push = Math.min(Math.max(flow.x / UNIT, -1), 1);
+    rocket.speedX = Math.min(Math.max(rocket.speedX + push * 0.07 * UNIT, -0.5 * UNIT), 0.5 * UNIT);
+    rocket.spin += push * 0.004;
+  }
+}
+
+function isWallBetween(x1, y1, x2, y2) {
+  const distance = Math.hypot(x2 - x1, y2 - y1);
+  return isSolid(cells[y2 * WIDTH + x2]) || isBehindWall(x1, y1, x2 - x1, y2 - y1, distance);
 }
 
 // --- Ripples and auto mode -------------------------------------------------
@@ -3421,11 +4136,12 @@ function drawChunk(chunkX, chunkY, chunk) {
         }
         if (oldAlpha < STONE) isReshaped = true;
         if (isSolidMark(oldAlpha)) restoned[chunk] = 1;
-        if (heat[index] === 0 && velocityY[index] <= FALLING_SPEED) {
+        const isMoving = velocityY[index] > FALLING_SPEED || (forceGlow > 0 && isFlying(index));
+        if (heat[index] === 0 && !isMoving) {
           pixels[index] = pixelTable[colorIndex[index]]; // Most grains are settled.
         } else {
           drawHotGrain(x, y, index);
-          if (velocityY[index] > FALLING_SPEED) isChanging = true;
+          if (isMoving) isChanging = true;
           else isCooling = true;
         }
       } else if (id === EMPTY) {
@@ -3562,7 +4278,7 @@ function measureLightCell(left, top) {
         hotCount++;
         continue;
       }
-      if (IS_GLOWING[id] === 0 || velocityY[index] > FALLING_SPEED) continue;
+      if (IS_GLOWING[id] === 0 || velocityY[index] > FALLING_SPEED || (forceGlow > 0 && isFlying(index))) continue;
       const color = colorIndex[index] * 3;
       red += colorTable[color];
       green += colorTable[color + 1];
@@ -3592,6 +4308,11 @@ function measureLightCell(left, top) {
 // Draws a grain that is falling or cooling down. It is brighter than a settled
 // one, but keeps its color.
 const FALLING_SPEED = 1.5 * UNIT;
+const FLYING_SPEED = 1.1 * UNIT; // In any direction, after a force has moved something.
+
+function isFlying(index) {
+  return velocityX[index] ** 2 + velocityY[index] ** 2 > FLYING_SPEED ** 2;
+}
 
 // Ready-made pixels for every color at every warmth.
 const HOT_LEVELS = 32;
@@ -3607,7 +4328,7 @@ for (let i = 0; i < hotPixels.length; i++) {
 
 function drawHotGrain(x, y, index) {
   // Liquid cools grains down, even while they are still sinking.
-  const isFalling = velocityY[index] > FALLING_SPEED &&
+  const isFalling = (velocityY[index] > FALLING_SPEED || (forceGlow > 0 && isFlying(index))) &&
     (y === 0 || IS_LIQUID[cells[index - WIDTH]] === 0);
   let warmth = heat[index];
   if (isFalling) warmth += (1 - warmth) * heating;
@@ -3617,26 +4338,29 @@ function drawHotGrain(x, y, index) {
   const color = colorIndex[index] * 3;
   const pixel = hotPixels[colorIndex[index] * HOT_LEVELS + ((warmth * (HOT_LEVELS - 1) + 0.5) | 0)];
   pixels[index] = pixel;
-  addLight(lightSource, x, y, color, ((isFalling ? 0.6 : 0.05) / UNIT_AREA) * warmth * warmth);
+  addLight(lightSource, x, y, color, ((isFalling ? (forceGlow > 0 ? 0.35 : 0.6) : 0.05) / UNIT_AREA) * warmth * warmth);
   if (isFalling) drawTrail(x, y, index, pixel & 0xffffff);
 }
 
-// Fills the gap to the previous position of a falling grain, so its trail is one
+// Fills the gap to the previous position of a moving grain, so its trail is one
 // line of light instead of separate dots.
 function drawTrail(x, y, index, color) {
-  const speed = velocityY[index];
-  const length = Math.min(Math.ceil(speed), y - topRow);
-  const slope = velocityX[index] / speed;
+  const speedX = velocityX[index];
+  const speedY = velocityY[index];
+  // Without a force, everything fast falls.
+  const speed = forceGlow > 0 ? Math.max(Math.abs(speedX), Math.abs(speedY)) : speedY;
+  const length = Math.ceil(speed);
   for (let i = 1; i <= length; i++) {
-    const trailX = x - Math.round(slope * i);
-    if (trailX < 0 || trailX >= WIDTH) return;
-    const trailIndex = (y - i) * WIDTH + trailX;
+    const trailX = x - Math.round((speedX / speed) * i);
+    const trailY = y - Math.round((speedY / speed) * i);
+    if (!isInside(trailX, trailY)) return;
+    const trailIndex = trailY * WIDTH + trailX;
     if (cells[trailIndex] !== EMPTY) return;
     const alpha = (TRAIL_ALPHA * (1 - i / (length + 1))) | 0;
     if (alpha <= pixels[trailIndex] >>> 24) continue;
     pixels[trailIndex] = color | (alpha << 24);
     // The trail may reach into a chunk where nothing else happens.
-    const chunk = ((y - i) >> CHUNK_SHIFT) * CHUNKS_X + (trailX >> CHUNK_SHIFT);
+    const chunk = (trailY >> CHUNK_SHIFT) * CHUNKS_X + (trailX >> CHUNK_SHIFT);
     redraw[chunk] = 1;
     upload[chunk] = 1;
   }
@@ -5113,6 +5837,82 @@ void main() {
   result = vec4(sum * (0.36 * surface.a + 0.6 * surface.rgb), 0.0);
 }`;
 
+// The light of a vortex or a black hole. Both turn clockwise, faster near the center.
+const FORCE_LIGHT = `${SHADER_START}
+uniform vec4 force; // Center, reach and strength.
+uniform vec3 colors[2];
+uniform vec3 streaks[${STREAKS}];
+uniform float feeding;
+uniform int look; // 1: vortex, 2: black hole, 3: ring of light. For the last one, strength is its age.
+uniform vec2 view; // Position of the picture in pixels.
+uniform float canvasHeight;
+uniform float pixels;
+uniform float time;
+out vec4 result;
+
+const float TURN = 6.2831853;
+
+float random(float seed) { return fract(sin(seed * 12.9898) * 43758.5453); }
+
+// Three wide arms and three thin ones between them.
+void drawVortex(float part, float angle) {
+  float phase = 3.0 * (angle + 2.3 * log(part + 0.06)) - time * 7.5;
+  float wide = pow(0.5 + 0.5 * cos(phase), 5.0);
+  float thin = pow(0.5 + 0.5 * cos(phase + 2.6), 26.0);
+  float fade = smoothstep(1.0, 0.45, part) * smoothstep(0.02, 0.2, part);
+  float middle = exp(-part * part * 90.0);
+  vec3 color = mix(colors[0], colors[1], smoothstep(0.1, 0.75, part));
+  vec3 light = color * ((0.30 * wide + 0.34 * thin) * fade + 0.4 * middle);
+  result = coverSky(vec4(light * force.w * (1.0 + 0.8 * day), 0.0)); // Brighter on a bright sky.
+}
+
+void drawHole(float distance, float part, float angle) {
+  float core = max(force.z * ${CORE} * force.w, 0.5);
+  float away = distance / core;
+
+  // Streaks that wind inward. Each has its own color, length and pace.
+  float turn = (angle + 1.5 * log(away) - time * 1.7) / TURN * 18.0;
+  float id = mod(floor(turn), 18.0);
+  float across = fract(turn) - 0.5;
+  float along = fract(log(away) * 0.55 + time * (0.45 + 0.25 * random(id + 3.0)) + random(id));
+  float dash = smoothstep(0.0, 0.5, along) * smoothstep(1.0, 0.75, along);
+  float fade = smoothstep(1.15, 1.7, away) * smoothstep(0.85, 0.35, part);
+  vec3 light = streaks[int(id) % ${STREAKS}] * exp(-across * across * 34.0) * dash * fade * (0.16 + 0.12 * day + 0.55 * feeding);
+
+  // A thin ring with a soft glow, a little brighter on one side.
+  float width = max(core * 0.05, 1.1 / pixels);
+  float ring = (distance - core * 1.12) / width;
+  float side = 0.8 + 0.2 * cos(angle - time * 0.9);
+  light += mix(colors[0], vec3(1.0, 0.95, 0.88), 0.55) * exp(-ring * ring) * 0.95 * side;
+  light += colors[0] * exp(-max(away - 1.12, 0.0) * 3.2) * step(1.0, away) * (0.26 + 0.16 * feeding);
+
+  // Dark inside, and a little darker around it.
+  float dark = max(smoothstep(core * 1.06, core * 0.94, distance), 0.5 * smoothstep(2.4, 1.0, away));
+  vec4 cover = coverSky(vec4(light, 0.0));
+  result = vec4(light, max(cover.a, dark)) * smoothstep(0.0, 0.25, force.w);
+}
+
+void drawWave(float part) {
+  float age = force.w;
+  float middle = 0.95 * (1.0 - (1.0 - age) * (1.0 - age));
+  float across = (part - middle) / 0.05;
+  float ring = exp(-across * across) + 0.35 * smoothstep(middle, 0.0, part);
+  float fade = smoothstep(0.0, 0.15, age) * (1.0 - age) * (1.0 - age) * smoothstep(1.0, 0.9, part);
+  result = coverSky(vec4(colors[0] * ring * fade * 0.5, 0.0));
+}
+
+void main() {
+  vec2 cell = (vec2(gl_FragCoord.x, canvasHeight - gl_FragCoord.y) - view) / pixels;
+  vec2 way = cell - force.xy;
+  float distance = length(way);
+  float part = distance / force.z;
+  if (part >= 1.0) discard;
+  float angle = distance > 0.0 ? atan(way.y, way.x) : 0.0;
+  if (look == 1) drawVortex(part, angle);
+  else if (look == 2) drawHole(max(distance, 0.001), part, angle);
+  else drawWave(part);
+}`;
+
 // --- Rendering: graphics card ----------------------------------------------
 
 const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false });
@@ -5253,6 +6053,7 @@ function createRenderer() {
     bubbleBuffer: gl.createBuffer(),
     plants: createPlantRenderer(),
     fireworks: createFireworkRenderer(),
+    force: createProgram(FULL_TARGET, FORCE_LIGHT),
   };
 
   // Values that never change.
@@ -5473,6 +6274,7 @@ function drawScreen() {
   runProgram(screenProgram, null, canvas.width, canvas.height);
 
   drawPlants();
+  drawForce();
   drawFireworks();
   const hasOutline = cursor !== null && (!isIdle || drawingPointer !== null) &&
     isInside(Math.floor(cursor.x), Math.floor(cursor.y));
@@ -5507,12 +6309,47 @@ function updateStone() {
   } while (!isSpread && stoneStep !== 0);
 }
 
+const streakData = new Float32Array(STREAKS * 3);
+
+function drawForce() {
+  if (wave !== null) drawForceLight(3, wave, wave.age / WAVE_TIME, [wave.color, wave.color]);
+  if (force === null || !force.kind.look || force.strength <= 0) return;
+  const { kind, strength, tint, feeding, streaks } = force;
+  const { program, uniforms } = renderer.force;
+  streaks.forEach(([red, green, blue], i) => streakData.set([red / 255, green / 255, blue / 255], i * 3));
+  gl.useProgram(program);
+  gl.uniform3fv(uniforms.streaks, streakData);
+  gl.uniform1f(uniforms.feeding, feeding);
+  drawForceLight(kind.look, force, strength, kind.look === 2 ? [tint, tint] : kind.colors);
+}
+
+function drawForceLight(look, { x, y, radius }, strength, colors) {
+  const { program, uniforms } = renderer.force;
+  gl.useProgram(program);
+  gl.uniform1i(uniforms.look, look);
+  gl.uniform4f(uniforms.force, x, y, radius, strength);
+  gl.uniform3fv(uniforms.colors, toShader(colors));
+  gl.uniform2f(uniforms.view, view.x, view.y);
+  gl.uniform1f(uniforms.canvasHeight, canvas.height);
+  gl.uniform1f(uniforms.pixels, view.scale);
+  gl.bindVertexArray(renderer.emptyShape);
+  gl.enable(gl.BLEND);
+  gl.enable(gl.SCISSOR_TEST);
+  const size = Math.ceil(2 * radius * view.scale) + 2;
+  gl.scissor(Math.floor(view.x + (x - radius) * view.scale) - 1,
+    Math.floor(canvas.height - view.y - (y + radius) * view.scale) - 1, size, size);
+  runProgram(renderer.force, null, canvas.width, canvas.height);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.disable(gl.BLEND);
+}
+
 // Draws only the square around the circle, not the whole screen.
 function drawOutline() {
   const x = view.x + cursor.x * view.scale;
   const y = canvas.height - (view.y + cursor.y * view.scale);
-  // Without a brush, a small circle shows where a rocket goes.
-  const size = MATERIALS[selectedMaterial].single ? 6 * UNIT : brushSize;
+  // Without a brush, a small circle shows where a rocket goes. Forces show how far they reach.
+  const size = selectedForce !== null ? 2 * getReach(brushSize) :
+    MATERIALS[selectedMaterial].single ? 6 * UNIT : brushSize;
   const radius = Math.max((size / 2) * view.scale, 4);
   const reach = Math.ceil(radius + 3);
   gl.bindVertexArray(renderer.emptyShape);
@@ -6089,6 +6926,12 @@ function fillCircle(centerX, centerY) {
 
 // Draws along a line, so fast mouse moves leave no gaps.
 function drawLine(x1, y1, x2, y2) {
+  if (selectedForce !== null) {
+    if (force === null) return;
+    force.dragX += x2 - x1;
+    force.dragY += y2 - y1;
+    return;
+  }
   const length = Math.hypot(x2 - x1, y2 - y1);
   const { spray, air, drops, single } = MATERIALS[selectedMaterial];
   followStroke(x2 - x1, y2 - y1);
@@ -6125,6 +6968,10 @@ function drawLine(x1, y1, x2, y2) {
 
 // Called once per step while the pointer is down, even if it does not move.
 function pour() {
+  if (selectedForce !== null) {
+    if (force === null || !force.isHeld) startForce(selectedForce, cursor);
+    return;
+  }
   const { spray, air, drops, single } = MATERIALS[selectedMaterial];
   const { x, y } = cursor;
   if (single) {
@@ -6176,6 +7023,7 @@ canvas.addEventListener("pointermove", (event) => {
 canvas.addEventListener("lostpointercapture", (event) => {
   if (event.pointerId !== drawingPointer) return;
   drawingPointer = null;
+  releaseForce();
   // Hide the outline if the pointer is gone: fingers do not hover, and a mouse
   // may have been released outside the canvas.
   const isOverCanvas = document.elementFromPoint(event.clientX, event.clientY) === canvas;
@@ -6190,6 +7038,7 @@ canvas.addEventListener("pointerleave", () => {
 
 const panel = document.getElementById("panel");
 const materialButtons = document.getElementById("materials");
+const forceButtons = document.getElementById("forces");
 const brushControl = document.getElementById("brush");
 const brushInput = document.getElementById("brush-size");
 const brushValue = document.getElementById("brush-value");
@@ -6212,6 +7061,14 @@ function selectButton(selected) {
   for (const button of selected.parentElement.children) {
     button.setAttribute("aria-pressed", button === selected);
   }
+}
+
+// Only one tool of both groups is active.
+function selectTool(selected) {
+  for (const button of [...materialButtons.children, ...forceButtons.children]) {
+    button.setAttribute("aria-pressed", button === selected);
+  }
+  releaseForce();
 }
 
 function toCssGradient(colors) {
@@ -6267,19 +7124,17 @@ window.addEventListener("resize", placeMenu);
 panel.addEventListener("scroll", placeMenu);
 
 // Dark colors get lighter, so that every icon can be seen on the panel.
-function getIconColors(id) {
-  if (id === EMPTY) return [[214, 218, 232], [150, 156, 178]];
-  const { colors } = MATERIALS[id];
+function getIconColors(colors) {
+  if (colors === MATERIALS[EMPTY].colors) return [[214, 218, 232], [150, 156, 178]];
   const gain = Math.max(190 / Math.max(...colors.flat()), 1);
   return colors.map((color) => color.map((value) => Math.min(Math.round(value * gain), 255)));
 }
 
-function createIcon(id) {
-  const { colors, icon } = MATERIALS[id];
+function createIcon({ colors, icon }) {
   const element = document.createElement("span");
   element.className = "icon";
   // Materials without their own colors show the palette.
-  element.style.background = colors ? toCssGradient(getIconColors(id)) : "var(--palette)";
+  element.style.background = colors ? toCssGradient(getIconColors(colors)) : "var(--palette)";
   element.style.clipPath = icon ? `path(evenodd, "${icon}")` : "circle(9px)";
   return element;
 }
@@ -6289,7 +7144,7 @@ function addMaterialButton(id) {
   const hasPalette = !colors || palette === true;
   const button = document.createElement("button");
   button.type = "button";
-  button.append(createIcon(id), name);
+  button.append(createIcon(MATERIALS[id]), name);
   if (hasPalette) {
     button.classList.add("has-menu");
     button.setAttribute("aria-expanded", false);
@@ -6297,7 +7152,8 @@ function addMaterialButton(id) {
   }
   const select = () => {
     selectedMaterial = id;
-    selectButton(button);
+    selectedForce = null;
+    selectTool(button);
     brushControl.hidden = single !== undefined;
   };
   button.addEventListener("click", () => {
@@ -6307,6 +7163,20 @@ function addMaterialButton(id) {
   });
   materialButtons.append(button);
   if (id === selectedMaterial) select();
+}
+
+function addForceButton(kind) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.append(createIcon(kind), kind.name);
+  button.setAttribute("aria-pressed", false);
+  button.addEventListener("click", () => {
+    selectedForce = kind;
+    selectTool(button);
+    brushControl.hidden = false;
+    closeMenu();
+  });
+  forceButtons.append(button);
 }
 
 function addPaletteButton(index) {
@@ -6329,6 +7199,7 @@ function addPaletteButton(index) {
 // The eraser is first in the list, but its button goes last.
 for (let id = 1; id < MATERIALS.length; id++) if (!MATERIALS[id].hidden) addMaterialButton(id);
 addMaterialButton(EMPTY);
+FORCES.forEach(addForceButton);
 for (let index = 0; index < PALETTES.length; index++) addPaletteButton(index);
 
 // Each preview is a small picture of the background itself.
@@ -6497,7 +7368,7 @@ function frame(now) {
 
   // Keep the last image while nothing changes. Settled grains still twinkle.
   const isActive = awakeNext.includes(1) || newStone.includes(1) || ((hasGrains || plants.length > 0 ||
-    rockets.length > 0 || glintCount > 0) && !paused);
+    rockets.length > 0 || glintCount > 0 || force !== null || wave !== null) && !paused);
   quietFrames = isActive || drawingPointer !== null ? 0 : quietFrames + 1;
   if (quietFrames < 180) renderGrid(elapsed / STEP_TIME);
   fadeBackgrounds(elapsed / 1000);
