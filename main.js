@@ -97,14 +97,15 @@ const MATERIALS = [
 //   adds       Something that appears between them.
 //   reach      Also works at this distance, in units.
 //   area       Changes everything of its kind within this distance, in units.
-//   solid      true: the area becomes one solid piece, without small gaps in between.
-//   resting    true: only if it lies on something, not while it is falling.
 //   ends       true: only after its lifetime is over.
+//   cools      Instead of a chance: about how many seconds it takes at the surface. It gets
+//              darker and thicker first. "reach" is how deep this goes at most.
+//   sizzles    true: bubbles, tiny sparks and a warm light appear where they meet.
 const NOTHING = "Eraser"; // Empty space.
 const REACTIONS = [
-  // Lava cools down to stone in water. While it sinks, it only makes some steam.
-  { when: "Lava", meets: "Water", chance: 0.004, area: 3.5, solid: true, resting: true, turnsInto: "Wall", otherInto: "Steam" },
-  { when: "Lava", meets: "Water", chance: 0.04, otherInto: "Steam" },
+  // Lava slowly cools down to stone in water, and the water boils where it is hot.
+  { when: "Lava", meets: "Water", cools: 1.2, reach: 4.5, turnsInto: "Wall" },
+  { when: "Lava", meets: "Water", chance: 0.014, otherInto: "Steam", sizzles: true },
   { when: "Lava", meets: "Wood", chance: 0.03, otherInto: "Embers" },
 
   // Wood catches fire, glows and burns away from the outside.
@@ -132,6 +133,8 @@ const findMaterial = (name) => MATERIALS.findIndex((material) => material.name =
 const FIRE = findMaterial("Fire");
 const EMBERS = findMaterial("Embers");
 const LAVA = findMaterial("Lava");
+const WATER = findMaterial("Water");
+const STEAM = findMaterial("Steam");
 
 // Typed copies of the properties that are read for every cell.
 const DENSITY = Float32Array.from(MATERIALS, (material) => material.density);
@@ -140,6 +143,7 @@ const IS_LIQUID = Uint8Array.from(MATERIALS, (material) => (material.liquid ? 1 
 const IS_GRAIN = Uint8Array.from(MATERIALS, (material) => (material.update && !material.liquid ? 1 : 0));
 const IS_STONE = Uint8Array.from(MATERIALS, (material) => (material.stone ? 1 : 0));
 const IS_GLOWING = Uint8Array.from(MATERIALS, (material) => (material.glow ? 1 : 0));
+const IS_MOLTEN = Uint8Array.from(MATERIALS, (material) => (material.molten ? 1 : 0));
 const IS_WOOD = Uint8Array.from(MATERIALS, (material) => (material.wood ? 1 : 0));
 const LIGHT = Float32Array.from(MATERIALS, (material) => material.light ?? 0);
 const FLOW = Float32Array.from(MATERIALS, (material) => material.flow ?? 1);
@@ -261,7 +265,8 @@ const UNIT_AREA = UNIT * UNIT; // Particles needed to fill one square unit.
 // One entry per cell, stored row by row: index = y * WIDTH + x.
 const cells = new Uint8Array(CELL_COUNT); // Material index.
 const colorIndex = new Uint16Array(CELL_COUNT); // Position in colorTable.
-const heat = new Float32Array(CELL_COUNT); // 1 for falling grains, 0 once cooled down.
+// 1 for falling grains, hot lava and new stone, 0 once cooled down. The age of embers.
+const heat = new Float32Array(CELL_COUNT);
 const velocityX = new Float32Array(CELL_COUNT); // Cells per step.
 const velocityY = new Float32Array(CELL_COUNT);
 const grounded = new Uint8Array(CELL_COUNT); // 1 if there is no gap below, down to the floor.
@@ -300,7 +305,7 @@ function wake(x, y) {
 // blends the layers of sand into each other.
 function setCell(x, y, id, colorPhase = 0) {
   const index = y * WIDTH + x;
-  const { colors, glow } = MATERIALS[id];
+  const { colors, glow, molten } = MATERIALS[id];
   const row = colors ? id : MATERIALS.length + selectedPalette;
   const position = colors
     ? (Math.random() + Math.random()) * 0.5 * COLORS_PER_ROW
@@ -308,7 +313,7 @@ function setCell(x, y, id, colorPhase = 0) {
   cells[index] = id;
   grounded[index] = 0;
   colorIndex[index] = row * COLORS_PER_ROW + (position & 255);
-  heat[index] = glow ? 1 : 0;
+  heat[index] = glow || molten ? 1 : 0;
   velocityX[index] = 0;
   velocityY[index] = 0;
   wake(x, y);
@@ -749,6 +754,7 @@ function pushSideways(x, y, side, material) {
       const next = pressingColumns[(Math.random() * Math.random() * count) | 0];
       const nextTop = findTop(id, next, y);
       if (nextTop >= top || moved[nextTop * WIDTH + next] !== 0) continue;
+      if (isCrust(id, nextTop * WIDTH + next)) continue;
       column = next;
       top = nextTop;
     }
@@ -927,6 +933,7 @@ function levelPool(startX, startY, id) {
     if (from < 0 || to < 0 || poolSurface[to] - poolSurface[from] < 2) continue;
     // A thin layer can be used up, and what is below it must stay in place.
     if (!isRestingLiquid(from, poolSurface[from], id)) continue;
+    if (isCrust(id, poolSurface[from] * WIDTH + from)) continue;
     const target = poolSurface[to] - 1;
     if (target < 0 || cells[target * WIDTH + to] !== EMPTY) continue;
     move(from, poolSurface[from], to, target);
@@ -991,13 +998,19 @@ function step() {
         const index = y * WIDTH + x;
         const id = cells[index];
         if (id === EMPTY || moved[index] !== 0) continue;
-        if (BURNS[id] !== 0 && (x + y * 2 + stepCount) % BURN_TURNS !== 0) {
-          awakeNext[chunkRow + chunkX] = 1; // Not its turn yet.
-          continue;
+        const turns = TURNS[id]; // 0 if it does not react.
+        if (turns !== 0) {
+          if (((x + y * 2 + stepCount) & (turns - 1)) === 0) {
+            if (react(x, y, index, id)) continue;
+          } else if (BURNS[id] !== 0) {
+            awakeNext[chunkRow + chunkX] = 1; // Not its turn yet.
+            continue;
+          } else if (heat[index] < 1 || (grounded[index] !== 0 && touchesWater(id, x, y, index))) {
+            awakeNext[chunkRow + chunkX] = 1;
+          }
         }
-        if (REACTS[id] !== 0 && react(x, y, index, id)) continue;
         if (isStuck(x, y, index)) continue;
-        if (FLOW[id] < 1 && grounded[index] !== 0 && Math.random() > FLOW[id]) {
+        if (FLOW[id] < 1 && grounded[index] !== 0 && Math.random() > getFlow(id, index)) {
           wake(x, y); // Thick liquids skip most of their turns.
           continue;
         }
@@ -1007,6 +1020,7 @@ function step() {
     }
   }
   levelPools();
+  coolStones();
   updatePuffs();
   updateSparks();
 }
@@ -1015,12 +1029,19 @@ function step() {
 
 // The table above, prepared for quick access: the reactions of each pair of materials,
 // those with a reach and those that need no other material.
-const BURN_TURNS = 4; // Burning cells take turns, because a big fire has very many of them.
 const BURNS = Uint8Array.from(MATERIALS, ({ lifetime, air }) => (lifetime && !air ? 1 : 0));
-const REACTS = Uint8Array.from(MATERIALS, ({ name }) => (REACTIONS.some(({ when }) => when === name) ? 1 : 0));
+// Big fires and a lot of lava have very many cells, so these only react in every fourth
+// step. Must be a power of two.
+const SLOW_TURNS = 4;
+const TURNS = Uint8Array.from(MATERIALS, ({ name }, id) => {
+  const isSlow = BURNS[id] !== 0 || REACTIONS.some(({ when, cools }) => when === name && cools);
+  if (isSlow) return SLOW_TURNS;
+  return REACTIONS.some(({ when }) => when === name) ? 1 : 0;
+});
 const reactionsOfPair = new Array(MATERIALS.length ** 2).fill(null);
 const farReactions = MATERIALS.map(() => ({ reach: 0, byOther: MATERIALS.map(() => null) }));
 const ownReactions = MATERIALS.map(() => []);
+const coolingReactions = MATERIALS.map(() => null);
 for (const entry of REACTIONS) {
   const names = [entry.when, entry.meets, entry.turnsInto, entry.otherInto, entry.adds];
   const [id, other, turnsInto, otherInto, adds] = names.map((name) => {
@@ -1028,16 +1049,18 @@ for (const entry of REACTIONS) {
     return name === undefined ? -1 : findMaterial(name);
   });
   // The number of cells along an edge depends on the grid, the number of puffs must not.
-  const chance = entry.chance * (BURNS[id] !== 0 ? BURN_TURNS : 1) / (adds >= 0 ? UNIT : 1);
+  const chance = entry.chance * Math.max(TURNS[id], 1) / (adds >= 0 ? UNIT : 1);
   const reach = (entry.reach ?? 0) * UNIT;
   const reaction = { ...entry, id, other, turnsInto, otherInto, adds, chance, area: Math.round((entry.area ?? 0) * UNIT) };
-  if (other < 0) ownReactions[id].push(reaction);
+  if (entry.cools) coolingReactions[id] = { ...reaction, reach };
+  else if (other < 0) ownReactions[id].push(reaction);
   else if (reach > 0) {
     farReactions[id].reach = Math.max(farReactions[id].reach, reach);
     farReactions[id].byOther[other] = reaction;
   }
   else (reactionsOfPair[id * MATERIALS.length + other] ??= []).push(reaction);
 }
+const COOLED_BY = Uint8Array.from(coolingReactions, (reaction) => (reaction ? reaction.other : 255));
 const LIFETIME = Float32Array.from(MATERIALS, ({ lifetime = 0 }) => lifetime * 60); // Steps.
 const NEIGHBOR_X = [0, -1, 1, 0];
 const NEIGHBOR_Y = [-1, 0, 0, 1];
@@ -1046,9 +1069,10 @@ const NEIGHBOR_Y = [-1, 0, 0, 1];
 // Burning wood stores its age in "heat": 0 when it catches fire, 1 at its end.
 function react(x, y, index, id) {
   const hasEnded = LIFETIME[id] === 0 || heat[index] >= 1;
+  const strength = IS_MOLTEN[id] !== 0 ? heat[index] ** 2 : 1; // Cool lava does less.
   if (LIFETIME[id] !== 0) {
     wake(x, y);
-    heat[index] += (BURN_TURNS * getBurnSpeed(x, y)) / LIFETIME[id];
+    heat[index] += (SLOW_TURNS * getBurnSpeed(x, y)) / LIFETIME[id];
     for (const reaction of ownReactions[id]) {
       if (reaction.ends && !hasEnded || Math.random() >= reaction.chance) continue;
       applyReaction(reaction, x, y, x, y);
@@ -1062,16 +1086,16 @@ function react(x, y, index, id) {
     const reactions = reactionsOfPair[id * MATERIALS.length + cells[nextY * WIDTH + nextX]];
     if (reactions === null) continue;
     for (const reaction of reactions) {
-      if (reaction.ends && !hasEnded || reaction.resting && grounded[index] === 0) continue;
+      if (reaction.ends && !hasEnded) continue;
       wake(x, y); // Stay awake until it happens.
-      if (Math.random() >= reaction.chance) continue;
+      if (Math.random() >= reaction.chance * strength) continue;
       applyReaction(reaction, x, y, nextX, nextY);
       if (cells[index] !== id) return true;
       break; // The other cell may have changed too.
     }
   }
   reactFar(x, y, id);
-  return false;
+  return coolingReactions[id] !== null && coolDown(x, y, index, coolingReactions[id]);
 }
 
 // For reactions with a reach, one random cell nearby is checked per turn. This gives fire
@@ -1086,42 +1110,21 @@ function reactFar(x, y, id) {
   if (reaction !== null && Math.random() < reaction.chance) applyReaction(reaction, x, y, otherX, otherY);
 }
 
-// Whether there is something solid within a distance.
-function isNearSolid(x, y, radius) {
-  if (y + radius >= HEIGHT) return true;
-  for (let dy = -radius; dy <= radius; dy++) {
-    for (let dx = -radius; dx <= radius; dx++) {
-      if (dx * dx + dy * dy > radius * radius || !isInside(x + dx, y + dy)) continue;
-      if (isSolid(cells[(y + dy) * WIDTH + x + dx])) return true;
-    }
-  }
-  return false;
-}
-
-function applyReaction({ id, other, turnsInto, otherInto, adds, area, solid }, x, y, otherX, otherY) {
-  // New stone grows from what is solid already, or as a crust where a lot of both meet.
-  // Otherwise small stones would appear in the middle of the lava and stay in the air.
-  let isDense = false;
-  if (solid) {
-    const share = getShare(other, x, y, area);
-    isDense = share > 0.12 && getShare(id, x, y, area) > 0.35;
-    if (!(isDense && share > 0.42) && !isNearSolid(x, y, isDense ? area : 1)) return;
-    if (!isDense) area = 1;
-  }
+function applyReaction({ id, other, turnsInto, otherInto, adds, area, sizzles }, x, y, otherX, otherY) {
   // What spreads from one cell to the next gets weaker on the way: it starts older.
   let age = -1;
   if (other >= 0 && turnsInto === other) {
     age = heat[otherY * WIDTH + otherX] + Math.hypot(otherX - x, otherY - y) / SPREAD_DISTANCE;
     if (age >= 1) return;
   }
+  if (sizzles) sizzle(x, y, otherX, otherY);
   if (otherInto >= 0) transform(otherX, otherY, otherInto);
   // Fewer flames start below the wood, because they would hide it.
   if (adds >= 0 && (otherY <= y || Math.random() < 0.25)) addPuff(adds, otherX, otherY);
   if (turnsInto < 0) return;
   for (let areaY = Math.max(y - area, 0); areaY <= Math.min(y + area, HEIGHT - 1); areaY++) {
     for (let areaX = Math.max(x - area, 0); areaX <= Math.min(x + area, WIDTH - 1); areaX++) {
-      const found = cells[areaY * WIDTH + areaX];
-      if (found !== id && !(isDense && found === other)) continue;
+      if (cells[areaY * WIDTH + areaX] !== id) continue;
       if ((areaX - x) ** 2 + (areaY - y) ** 2 <= area * area) transform(areaX, areaY, turnsInto);
     }
   }
@@ -1129,24 +1132,6 @@ function applyReaction({ id, other, turnsInto, otherInto, adds, area, solid }, x
 }
 
 const SPREAD_DISTANCE = 45 * UNIT;
-
-function isSolid(id) {
-  return id !== EMPTY && IS_FIXED[id] !== 0;
-}
-
-// How much of a circle consists of one material, 0 to 1. Every other row is enough.
-function getShare(id, x, y, radius) {
-  let count = 0;
-  let total = 0;
-  for (let dy = -radius; dy <= radius; dy += 2) {
-    for (let dx = -radius; dx <= radius; dx++) {
-      if (dx * dx + dy * dy > radius * radius || !isInside(x + dx, y + dy)) continue;
-      total++;
-      if (cells[(y + dy) * WIDTH + x + dx] === id) count++;
-    }
-  }
-  return count / total;
-}
 
 // Turns a cell into another material. A puff stands for several cells.
 const CELLS_PER_PUFF = 0.9 * UNIT_AREA;
@@ -1189,6 +1174,237 @@ const burnSpeed = Float32Array.from({ length: burnSpeedWidth * ((HEIGHT >> 2) + 
 
 function getBurnSpeed(x, y) {
   return burnSpeed[(y >> 2) * burnSpeedWidth + (x >> 2)];
+}
+
+// --- Cooling lava ----------------------------------------------------------
+
+// Lava keeps its temperature in "heat". Near water it falls from 1 to SET_HEAT, and then the
+// lava turns into stone. New stone starts at 1 again and glows until it has reached 0.
+const SET_HEAT = 0.25; // Must be exact in a Float32Array.
+const CRUST_HEAT = 0.7; // Below this, lava is too stiff to be pushed around.
+const COOL_SAMPLES = 2; // Places that are checked for water in each turn.
+const COOL_SHARE = 0.08; // Lava that is surrounded by less water than this gets hot again.
+// Random places in a circle with a radius of 1, calculated once.
+const COOL_PLACES = 512;
+const placeX = new Float32Array(COOL_PLACES);
+const placeY = new Float32Array(COOL_PLACES);
+for (let i = 0; i < COOL_PLACES; i++) {
+  const angle = i * 2.4; // Spreads them evenly, like the seeds of a sunflower.
+  placeX[i] = Math.cos(angle) * Math.sqrt((i + 0.5) / COOL_PLACES);
+  placeY[i] = Math.sin(angle) * Math.sqrt((i + 0.5) / COOL_PLACES);
+}
+const STONE_GLOW = 6.5; // Seconds until new stone looks like any other.
+
+function getFlow(id, index) {
+  if (IS_MOLTEN[id] === 0) return FLOW[id];
+  const warmth = Math.max((heat[index] - SET_HEAT) / (1 - SET_HEAT), 0);
+  return FLOW[id] * (0.04 + 0.96 * warmth * warmth);
+}
+
+function isCrust(id, index) {
+  return IS_MOLTEN[id] !== 0 && heat[index] < CRUST_HEAT;
+}
+
+// Cooling starts where water touches the lava and goes on from there, one cell after the
+// other. Looking at random places around the cell makes it slower the deeper it is, and
+// ends it at some depth. So there is a crust, and the inside stays liquid.
+function coolDown(x, y, index, { id, other, turnsInto, cools, reach }) {
+  const warmth = heat[index];
+  if (warmth === 1 && !touchesCold(x, y, id, other, turnsInto)) return false;
+  wake(x, y);
+
+  let found = 0;
+  for (let i = 0; i < COOL_SAMPLES; i++) {
+    const sample = (Math.random() * COOL_PLACES) | 0;
+    const sampleX = x + Math.round(placeX[sample] * reach);
+    const sampleY = y + Math.round(placeY[sample] * reach);
+    if (isInside(sampleX, sampleY) && cells[sampleY * WIDTH + sampleX] === other) found++;
+  }
+  // What is cool already goes on more easily, so nothing stays half way for long.
+  const share = COOL_SHARE * (warmth > CRUST_HEAT ? 1.6 : 0.6);
+  // Half of the places are water at a flat surface. Every cell has its own pace.
+  const pace = (0.75 + (colorIndex[index] & 255) / 512) * getBurnSpeed(x, y);
+  const change = (SLOW_TURNS * (1 - SET_HEAT) * pace) / (cools * 60 * (0.5 - COOL_SHARE));
+  heat[index] = Math.min(Math.max(warmth - (found / COOL_SAMPLES - share) * change, SET_HEAT), 1);
+  if (heat[index] > SET_HEAT || grounded[index] === 0) return false;
+
+  // It sets together with its neighbors. Tiny drops boil away, so no crumbs are left.
+  const firm = countFirm(x, y, id, 1);
+  if (firm >= 6 || (firm === 5 && Math.random() < 0.05)) { // Including itself.
+    setNewStone(x, y, turnsInto, 1);
+    return true;
+  }
+  if (Math.random() > 0.04 || countFirm(x, y, id, 2, 2) > 10) return false;
+  transform(x, y, STEAM);
+  return true;
+}
+
+// How many cells in a square around this one are solid, or lava "id" that is about to be.
+// "limit" is the temperature up to which it counts.
+function countFirm(centerX, centerY, id, radius, limit = 0.5) {
+  let count = 0;
+  for (let y = centerY - radius; y <= centerY + radius; y++) {
+    for (let x = centerX - radius; x <= centerX + radius; x++) {
+      const index = y * WIDTH + x;
+      if (!isInside(x, y) || isSolid(cells[index]) || (cells[index] === id && heat[index] < limit)) count++;
+    }
+  }
+  return count;
+}
+
+function isSolid(id) {
+  return id !== EMPTY && IS_FIXED[id] !== 0;
+}
+
+// Lava at rest must not fall asleep between two turns if there is water next to it.
+function touchesWater(id, x, y, index) {
+  const other = COOLED_BY[id];
+  return (y > 0 && cells[index - WIDTH] === other) || (x > 0 && cells[index - 1] === other) ||
+    (x < WIDTH - 1 && cells[index + 1] === other);
+}
+
+// Whether the cell touches water, a crust or new stone.
+function touchesCold(x, y, id, other, stone) {
+  for (let i = 0; i < 4; i++) {
+    const nextX = x + NEIGHBOR_X[i];
+    const nextY = y + NEIGHBOR_Y[i];
+    if (!isInside(nextX, nextY)) continue;
+    const next = nextY * WIDTH + nextX;
+    if (cells[next] === other) return true;
+    if (cells[next] === id && heat[next] < CRUST_HEAT) return true;
+    if (cells[next] === stone && heat[next] > 0) return true;
+  }
+  return false;
+}
+
+// The glow of new stone fades out. This takes much longer than anything moves there, so it
+// has its own list of chunks and does not keep them awake.
+const newStone = new Uint8Array(CHUNKS_X * CHUNKS_Y);
+
+function setNewStone(x, y, id, warmth) {
+  setCell(x, y, id);
+  heat[y * WIDTH + x] = warmth;
+  newStone[(y >> CHUNK_SHIFT) * CHUNKS_X + (x >> CHUNK_SHIFT)] = 1;
+}
+
+function coolStones() {
+  for (let chunk = stepCount % SLOW_TURNS; chunk < newStone.length; chunk += SLOW_TURNS) {
+    if (newStone[chunk] === 0) continue;
+    newStone[chunk] = 0;
+    redraw[chunk] = 1;
+    const left = (chunk % CHUNKS_X) * CHUNK_SIZE;
+    const top = ((chunk / CHUNKS_X) | 0) * CHUNK_SIZE;
+    for (let y = top; y < Math.min(top + CHUNK_SIZE, HEIGHT); y++) {
+      for (let x = left; x < Math.min(left + CHUNK_SIZE, WIDTH); x++) {
+        const index = y * WIDTH + x;
+        if (IS_STONE[cells[index]] === 0 || heat[index] === 0) continue;
+        coolStone(x, y, index);
+        newStone[chunk] = 1;
+      }
+    }
+  }
+}
+
+// Now and then, hot lava that presses on it from above breaks through to the water and
+// flows on.
+const BREAK_CHANCE = 0.003 / UNIT_AREA;
+
+function coolStone(x, y, index) {
+  const pace = 0.85 + (colorIndex[index] & 255) / 850;
+  heat[index] = Math.max(heat[index] - (SLOW_TURNS * pace) / (STONE_GLOW * 60), 0);
+  if (Math.random() < 0.12) smoothStone(x, y, index);
+  if (heat[index] < 0.4 || Math.random() > BREAK_CHANCE) return;
+
+  const reach = Math.round(4 * UNIT);
+  const above = (y - reach) * WIDTH + x;
+  if (y < reach || cells[above] !== LAVA || heat[above] < 0.9) return;
+  const side = randomSide();
+  for (const [waterX, waterY] of [[x + side * reach, y], [x - side * reach, y], [x, y + reach]]) {
+    if (!isInside(waterX, waterY) || cells[waterY * WIDTH + waterX] !== WATER) continue;
+    breakOpen(x, y, reach);
+    return;
+  }
+}
+
+// Rounds off new stone: crumbs disappear, and small holes and notches close.
+function smoothStone(x, y, index) {
+  const warmth = heat[index];
+  if (warmth < 0.6) {
+    // Thin tips, and small pieces that are left behind when the lava has flowed away.
+    if (countFirm(x, y, LAVA, 3, 2) < 18) transform(x, y, STEAM);
+    else if (isCrumb(index)) meltStone(x, y);
+    return;
+  }
+  if (countFirm(x, y, LAVA, 2) < 10) {
+    meltStone(x, y);
+    return;
+  }
+  const i = (Math.random() * 4) | 0;
+  const nextX = x + NEIGHBOR_X[i];
+  const nextY = y + NEIGHBOR_Y[i];
+  if (!isInside(nextX, nextY)) return;
+  const next = nextY * WIDTH + nextX;
+  if (IS_LIQUID[cells[next]] === 0 || countFirm(nextX, nextY, -1, 1) < 5) return;
+  setNewStone(nextX, nextY, cells[index], warmth);
+}
+
+// Back to cool lava. That gets hot again inside of lava, and sets or boils away in water.
+function meltStone(x, y) {
+  setCell(x, y, LAVA);
+  heat[y * WIDTH + x] = SET_HEAT;
+}
+
+// Whether the cell belongs to a small piece that is not connected to other stone.
+const CRUMB_SIZE = 12 * UNIT_AREA;
+const piece = new Int32Array(CRUMB_SIZE);
+const visited = new Uint32Array(CELL_COUNT); // The number of the last search that was here.
+let searches = 0;
+
+function isCrumb(start) {
+  let size = 1;
+  piece[0] = start;
+  visited[start] = ++searches;
+  for (let i = 0; i < size; i++) {
+    const x = piece[i] % WIDTH;
+    const y = (piece[i] / WIDTH) | 0;
+    for (let side = 0; side < 4; side++) {
+      const nextX = x + NEIGHBOR_X[side];
+      const nextY = y + NEIGHBOR_Y[side];
+      if (!isInside(nextX, nextY)) return false;
+      const next = nextY * WIDTH + nextX;
+      if (visited[next] === searches || !isSolid(cells[next])) continue;
+      if (size === CRUMB_SIZE) return false;
+      visited[next] = searches;
+      piece[size++] = next;
+    }
+  }
+  return true;
+}
+
+function breakOpen(centerX, centerY, radius) {
+  for (let y = centerY - radius; y <= centerY + radius; y++) {
+    for (let x = centerX - radius; x <= centerX + radius; x++) {
+      if ((x - centerX) ** 2 + (y - centerY) ** 2 > radius * radius || !isInside(x, y)) continue;
+      const index = y * WIDTH + x;
+      // Only new stone. Walls that were drawn have no heat.
+      if (IS_STONE[cells[index]] === 0 || heat[index] === 0) continue;
+      setCell(x, y, LAVA);
+      heat[index] = 0.85;
+    }
+  }
+}
+
+// What can be seen where lava and water meet, besides the steam.
+function sizzle(x, y, waterX, waterY) {
+  const warmth = heat[y * WIDTH + x];
+  addLight(lightPulses, waterX, waterY, (LAVA * COLORS_PER_ROW + 200) * 3, 0.1 * warmth / UNIT_AREA);
+  if (Math.random() < 0.10 / UNIT) addBubble(waterX, waterY, 2, 2, 0.6);
+  if (Math.random() > 0.05 / UNIT) return;
+  // Sparks need air above them.
+  let top = Math.min(y, waterY);
+  const highest = Math.max(top - 7 * UNIT, 0);
+  while (top > highest && cells[top * WIDTH + x] !== EMPTY) top--;
+  if (cells[top * WIDTH + x] === EMPTY) addSpark(x, top, 0.6);
 }
 
 // --- Fire, steam and smoke -------------------------------------------------
@@ -1327,19 +1543,22 @@ function addDrop(id, centerX, centerY) {
   }
 }
 
-// A few sparks fly up from the fire. They are only drawn.
+// A few sparks fly up from fire and boiling water. They are only drawn.
 const MAX_SPARKS = 36;
 const sparks = []; // { x, y, size, speedX, speedY, phase, age, pace }
 const SPARK_CHANCE = 0.0007; // For each flame in each step.
 
+function addSpark(x, y, speed = 1) {
+  if (sparks.length >= MAX_SPARKS) return;
+  sparks.push({ x, y, speedX: randomSpread() * 0.35 * UNIT,
+    speedY: -(0.7 + Math.random() * 0.6) * speed * UNIT, phase: Math.random() * 6, age: 0,
+    pace: 1 / ((60 + Math.random() * 70) * speed) });
+}
+
 function updateSparks() {
-  if (sparks.length < MAX_SPARKS && Math.random() < puffsOfKind[FIRE] * SPARK_CHANCE) {
+  if (Math.random() < puffsOfKind[FIRE] * SPARK_CHANCE) {
     const i = (Math.random() * puffCount) | 0;
-    if (puffKind[i] === FIRE) {
-      sparks.push({ x: puffX[i], y: puffY[i], speedX: randomSpread() * 0.35 * UNIT,
-        speedY: -(0.7 + Math.random() * 0.6) * UNIT, phase: Math.random() * 6, age: 0,
-        pace: 1 / (60 + Math.random() * 70) });
-    }
+    if (puffKind[i] === FIRE) addSpark(puffX[i], puffY[i]);
   }
   for (let i = sparks.length - 1; i >= 0; i--) {
     const spark = sparks[i];
@@ -1510,12 +1729,13 @@ function packColor(red, green, blue, alpha) {
 // Ready-made pixels for everything that has cooled down or never glows.
 const SETTLED_BRIGHTNESS = 0.94;
 const TRAIL_ALPHA = 180; // Trails are never more opaque than this.
-// Marks for liquid cells, stored as alpha. Trails never get this transparent.
+// Marks for liquid cells, stored as alpha. Trails never get this transparent. Red holds the
+// material and green the temperature of lava.
 const RESTING_LIQUID = 1;
 const FALLING_LIQUID = 2;
 // Marks for stone and wood, which are also drawn by the shaders. Next to sand they are drawn
-// as full cells, so there is no gap below it. Red holds how burnt the wood is, green the
-// direction of its grain.
+// as full cells, so there is no gap below it. Red holds how burnt the wood is or how new the
+// stone is, green the direction of the grain.
 const STONE = 250;
 const STONE_BELOW_SAND = 251;
 const WOOD = 252;
@@ -1568,7 +1788,11 @@ const upload = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks with new pixels.
 const reshaped = new Uint8Array(CHUNKS_X * CHUNKS_Y).fill(1); // Liquid or its limits changed.
 const restoned = new Uint8Array(CHUNKS_X * CHUNKS_Y).fill(1); // Stone was added or erased.
 let hasStone = false; // True if there may be stone or wood.
-const GLOWING = 2; // Value in "restoned": only the glow of embers has changed.
+// Other values in "restoned": only the glow of embers or of new stone has changed.
+const GLOWING = 2;
+const FADING = 3; // This does not affect the outline.
+const fading = new Uint8Array(CHUNKS_X * CHUNKS_Y); // One of these two, until it is drawn.
+const rewarmed = new Uint8Array(CHUNKS_X * CHUNKS_Y).fill(1); // Lava or stone has cooled down.
 let frameCount = 0;
 const COOLING = 2; // Value in "redraw": nothing but cooling grains.
 const waitedSteps = new Float32Array(CHUNKS_X * CHUNKS_Y); // Since a chunk was skipped.
@@ -1593,6 +1817,11 @@ function renderGrid(steps) {
   for (let chunkY = 0; chunkY < CHUNKS_Y; chunkY++) {
     for (let chunkX = 0; chunkX < CHUNKS_X; chunkX++) {
       const chunk = chunkY * CHUNKS_X + chunkX;
+      // This glow changes slowly, so only every fourth row of chunks is drawn in each frame.
+      if (fading[chunk] !== 0 && (chunkY + frameCount) % 4 === 0) {
+        if (restoned[chunk] === 0) restoned[chunk] = fading[chunk];
+        fading[chunk] = 0;
+      }
       if (redraw[chunk] === 0 && awakeNext[chunk] === 0) continue;
       // Slowly cooling grains that lie still are only drawn in every other frame.
       if (awakeNext[chunk] === 0 && redraw[chunk] === COOLING && waitedSteps[chunk] === 0) {
@@ -1639,7 +1868,6 @@ function drawChunk(chunkX, chunkY, chunk) {
   let isChanging = false; // True if it has to be drawn again in the next frame.
   let isCooling = false;
   let isReshaped = false;
-  let isBurning = false;
 
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
@@ -1676,12 +1904,18 @@ function drawChunk(chunkX, chunkY, chunk) {
         // Drops are drawn differently, also single ones that have landed.
         const isDrop = grounded[index] === 0 || (x > 0 && x < WIDTH - 1 &&
           cells[index - 1] === EMPTY && cells[index + 1] === EMPTY);
-        const mark = id | ((isDrop ? FALLING_LIQUID : RESTING_LIQUID) << 24);
-        if (pixels[index] === mark) continue;
+        let mark = id | ((isDrop ? FALLING_LIQUID : RESTING_LIQUID) << 24);
+        if (IS_MOLTEN[id] !== 0) mark |= (heat[index] * 255) << 8;
+        const oldMark = pixels[index];
+        if (oldMark === mark) continue;
         if (isSolidMark(oldAlpha)) restoned[chunk] = 1;
         pixels[index] = mark;
-        if (id === LAVA) hasLava = true;
-        isReshaped = true;
+        if (IS_MOLTEN[id] !== 0) {
+          hasLava = true;
+          rewarmed[chunk] = 1;
+        }
+        // Another temperature does not change the shape.
+        if (((oldMark ^ mark) & 0xff0000ff) !== 0) isReshaped = true;
       } else {
         if (oldAlpha < STONE) isReshaped = true;
         const isWood = IS_WOOD[id] !== 0;
@@ -1695,8 +1929,11 @@ function drawChunk(chunkX, chunkY, chunk) {
           let color = 0;
           if (isWood) {
             color = ((getBurn(index) * 255) | 0) | ((colorIndex[index] & 1) << 15);
-            if (id === EMBERS) isBurning = true;
+            if (id === EMBERS) fading[chunk] = GLOWING;
             else if ((pixels[index] & 0xffff) !== color) restoned[chunk] = 1;
+          } else {
+            color = Math.ceil(heat[index] * 255);
+            if ((pixels[index] & 0xff) !== color || (oldAlpha & 254) !== mark) markFading(chunkY, chunk, y - top);
           }
           pixels[index] = ((mark + (touchesSand ? 1 : 0)) << 24) | color;
         } else {
@@ -1706,8 +1943,6 @@ function drawChunk(chunkX, chunkY, chunk) {
       }
     }
   }
-  // Embers change slowly, so only every fourth row of chunks is drawn in each frame.
-  if (isBurning && restoned[chunk] === 0 && (chunkY + frameCount) % 4 === 0) restoned[chunk] = GLOWING;
   if (isReshaped) reshaped[chunk] = 1;
 
   for (let y = top; y < bottom; y += LIGHT_SCALE) {
@@ -1716,6 +1951,28 @@ function drawChunk(chunkX, chunkY, chunk) {
 
   if (isChanging) redraw[chunk] = 1;
   else if (isCooling) redraw[chunk] = COOLING;
+}
+
+// The glow of new stone reaches a little into the next chunk.
+function markFading(chunkY, chunk, row) {
+  rewarmed[chunk] = 1;
+  if (fading[chunk] === 0) fading[chunk] = FADING;
+  const next = row < 4 && chunkY > 0 ? chunk - CHUNKS_X :
+    row >= CHUNK_SIZE - 4 && chunkY < CHUNKS_Y - 1 ? chunk + CHUNKS_X : chunk;
+  if (fading[next] === 0) fading[next] = FADING;
+}
+
+// The light of lava and of new stone at every temperature: red, green and blue. The cooler
+// it is, the weaker and the more red it gets.
+const NEW_STONE_LIGHT = 0.18;
+const lavaLight = new Float32Array(256 * 3);
+const stoneLight = new Float32Array(256 * 3);
+for (let i = 0; i < 256 * 3; i++) {
+  const warmth = Math.floor(i / 3) / 255;
+  const glow = Math.max((warmth - SET_HEAT) / (1 - SET_HEAT), 0) ** 2;
+  const position = 150 + Math.round((1 - glow) * 105);
+  lavaLight[i] = colorTable[(LAVA * COLORS_PER_ROW + position) * 3 + (i % 3)] * glow * LIGHT[LAVA];
+  stoneLight[i] = colorTable[(LAVA * COLORS_PER_ROW + 255) * 3 + (i % 3)] * warmth ** 2 * NEW_STONE_LIGHT;
 }
 
 // Settled grains give off a permanent light. It depends on their average color
@@ -1742,6 +1999,16 @@ function measureLightCell(left, top) {
       const id = cells[index];
       if (id === EMPTY) empties++;
       else if (IS_LIQUID[id] !== 0) liquids++;
+      const isNewStone = IS_STONE[id] !== 0 && heat[index] !== 0;
+      if (id === LAVA || isNewStone) {
+        const table = isNewStone ? stoneLight : lavaLight;
+        const level = ((heat[index] * 255) | 0) * 3;
+        hotRed += table[level];
+        hotGreen += table[level + 1];
+        hotBlue += table[level + 2];
+        hotCount++;
+        continue;
+      }
       if (LIGHT[id] !== 0) {
         const strength = LIGHT[id] * (id === EMBERS ? Math.max(getBurn(index) * 2 - 1, 0) : 1);
         const color = (id * COLORS_PER_ROW + 150) * 3;
@@ -2002,18 +2269,18 @@ function updatePools(steps) {
   }
 }
 
-// Small bubbles rise where grains fall into a liquid. Like the ripples they are
-// only drawn and do not take part in the physics.
-const MAX_BUBBLES = 48;
+// Small bubbles rise where grains fall into a liquid, and from lava in water. Like the
+// ripples they are only drawn and do not take part in the physics.
+const MAX_BUBBLES = 72;
 const bubbles = []; // { x, y, size, speed, phase }
 const bubbleData = new Float32Array(MAX_BUBBLES * 3);
 
-function addBubble(x, y) {
+function addBubble(x, y, spread = 5, depth = 25, scale = 1) {
   if (bubbles.length >= MAX_BUBBLES) return;
   bubbles.push({
-    x: x + randomSpread() * 5 * UNIT,
-    y: y + Math.random() * 25 * UNIT,
-    size: (1 + Math.random() ** 2 * 2) * UNIT,
+    x: x + randomSpread() * spread * UNIT,
+    y: y + Math.random() * depth * UNIT,
+    size: (1 + Math.random() ** 2 * 2) * scale * UNIT,
     speed: (0.25 + Math.random() * 0.3) * UNIT,
     phase: Math.random() * Math.PI * 2,
   });
@@ -2027,7 +2294,8 @@ function updateBubbles() {
     bubble.x += Math.cos(bubble.phase) * 0.12 * UNIT;
     const x = Math.floor(bubble.x);
     const y = Math.floor(bubble.y - bubble.size / 2);
-    if (isInside(x, y) && IS_LIQUID[cells[y * WIDTH + x]] !== 0) continue;
+    const id = isInside(x, y) ? cells[y * WIDTH + x] : EMPTY;
+    if (IS_LIQUID[id] !== 0 && IS_MOLTEN[id] === 0) continue;
     bubbles.splice(i, 1); // Reached the surface or something solid.
   }
 }
@@ -2122,6 +2390,43 @@ void main() {
   }
   result = vec4(still.x, falling, still.yz);
 }`;
+
+// The temperature of lava in red and how new the stone is in green, each as a sum. Blue and
+// alpha are the amounts of lava and stone, so a division gives smooth averages.
+const WARMTH = `${SHADER_START}
+uniform sampler2D grid;
+out vec4 result;
+void main() {
+  ivec2 cell = ivec2(gl_FragCoord.xy) * 2;
+  vec4 sum = vec4(0.0);
+  float total = 0.0;
+  for (int y = -2; y <= 3; y++) {
+    for (int x = -2 + (y & 1); x <= 3; x += 2) {
+      vec2 offset = vec2(x, y) - 0.5;
+      float weight = 1.0 - dot(offset, offset) / 14.0;
+      total += weight;
+      vec4 found = texelFetch(grid, clamp(cell + ivec2(x, y), ivec2(0), ivec2(GRID_SIZE) - 1), 0);
+      float kind = found.a * 255.0;
+      if (kind > 0.5 && kind < 2.5 && abs(found.r * 255.0 - ${LAVA}.0) < 0.5) sum.rb += vec2(found.g, 1.0) * weight;
+      else if (abs(kind - ${STONE}.5) < 0.9) sum.ga += vec2(found.r, 1.0) * weight;
+    }
+  }
+  result = sum / total;
+}`;
+
+// Lava that is about to set and stone that has just set look the same: dark, with glowing
+// cracks. After that, "fresh" goes from 1 to 0 and the cracks get thin and fade out.
+const NEW_STONE = `
+vec3 getNewStone(vec3 stone, vec2 p, float fresh) {
+  vec4 found = texture(noise, p / vec2(64.0, 50.0) + 0.3);
+  vec3 dark = mix(vec3(0.095, 0.046, 0.042), vec3(0.185, 0.080, 0.058), found.g);
+  vec3 color = mix(stone, dark, smoothstep(0.0, 1.0, fresh));
+  float width = mix(0.07, 0.21, fresh) * (0.5 + found.r);
+  float crack = (1.0 - smoothstep(0.2 * width, width, found.b)) * smoothstep(0.02, 0.62, fresh);
+  vec3 glow = mix(vec3(0.52, 0.06, 0.01), vec3(1.0, 0.44, 0.08), crack * smoothstep(0.2, 0.9, fresh));
+  return mix(color, glow, crack);
+}
+`;
 
 // The outline of stone and wood. Like for liquids, it runs where the amount of stone around a
 // cell crosses a limit, which turns the stairs of the grid into smooth curves. Red is
@@ -2316,11 +2621,12 @@ uniform sampler2D grid;
 uniform sampler2D stones; // The amount of stone and wood.
 uniform sampler2D stoneSurface;
 uniform sampler2D woodSurface;
+uniform sampler2D warmth;
 uniform sampler2D noise;
 uniform float unit;
 uniform float time;
 out vec4 result;
-
+${NEW_STONE}
 // Wood gets dark, then glows in the cracks between small, charred blocks.
 vec3 getWood(vec2 position, float burn, float shade) {
   vec2 cell = position * GRID_SIZE;
@@ -2365,6 +2671,8 @@ void main() {
   float bottom = 0.34 * (1.0 - texture(stones, position + near).r) + 0.30 * (1.0 - texture(stones, position + far).r);
   float shade = (1.0 + 1.1 * top) * (1.0 - bottom);
   vec3 color = texture(stoneSurface, position).rgb * shade;
+  vec4 warm = texture(warmth, position);
+  if (warm.g > 0.0) color = getNewStone(color, position * GRID_SIZE / unit, min(warm.g / max(warm.a, 0.02), 1.0));
   if (here.g > 0.01) color = mix(color, getWood(position, here.b, shade), smoothstep(0.35, 0.65, here.g));
   result = vec4(color, coverage);
 }`;
@@ -2461,11 +2769,12 @@ uniform sampler2D stonePicture;
 uniform sampler2D noise;
 uniform sampler2D pools;
 uniform sampler2D airPicture; // Fire, steam and smoke.
+uniform sampler2D warmth;
 uniform float unit;
 uniform float time;
 uniform bool hasPuffs;
 out vec4 result;
-
+${NEW_STONE}
 // Color and coverage of a pixel of the grid image. Marks of liquid and stone are not
 // drawn here.
 vec4 getGrain(vec4 grain) {
@@ -2532,7 +2841,21 @@ vec3 getLava(vec2 cell, vec2 position, vec4 amounts) {
   core = mix(core, vec3(1.0, 0.84, 0.36), smoothstep(0.68, 1.02, heat));
   vec3 dark = mix(vec3(0.20, 0.045, 0.03), vec3(0.42, 0.09, 0.025), cloud.g + 0.35 * (plates.r - 0.5));
   // Plates glow a little at their edges, where they are thin.
-  return mix(core, dark, crust * 0.90);
+  vec3 color = mix(core, dark, crust * 0.90);
+
+  // Cooling: first deep red, then as dark as new stone.
+  vec4 warm = texture(warmth, position);
+  // New stone counts too, or the color of the hot lava below would show at its edge.
+  float cold = min(warm.a, warm.g * 6.0) * 2.0;
+  float cooled = clamp((1.0 - (warm.r + ${SET_HEAT} * cold) / max(warm.b + cold, 0.02)) / ${1 - SET_HEAT}, 0.0, 1.0);
+  if (warm.b + cold < 0.004 || cooled < 0.02) return color;
+  vec3 red = mix(vec3(0.42, 0.055, 0.015), vec3(0.86, 0.17, 0.025), smoothstep(0.25, 0.75, cloud.g));
+  color = mix(color, red, smoothstep(0.03, 0.48, cooled));
+  if (cooled < 0.3) return color;
+  // It gets the same light from outside as stone, so nothing changes when it sets.
+  vec3 stone = getNewStone(vec3(0.0), p, 1.0);
+  stone += texture(light, (cell / ${LIGHT_SCALE}.0 + ${LIGHT_MARGIN}.0) / LIGHT_SIZE).rgb * (1.5 * stone + 0.10);
+  return mix(color, stone, smoothstep(0.3, 0.95, cooled));
 }
 
 void main() {
@@ -2642,7 +2965,7 @@ void main() {
   shift = float(gl_VertexID) * 0.618;
   gl_Position = vec4(puff.xy / vec2(${WIDTH}, ${HEIGHT}) * 2.0 - 1.0, 0.0, 1.0);
   gl_PointSize = puff.z; // The target has half the size of the grid.
-  color = puff.w * vec3(kind == ${FIRE}.0, kind == ${findMaterial("Steam")}.0, kind == ${findMaterial("Smoke")}.0);
+  color = puff.w * vec3(kind == ${FIRE}.0, kind == ${STEAM}.0, kind == ${findMaterial("Smoke")}.0);
 }`;
 
 const PUFFS = `${SHADER_START}
@@ -2756,7 +3079,7 @@ function createTarget(texture) {
 // Every texture keeps its own unit, so nothing has to be bound again later.
 const UNITS = { grid: 0, rows: 1, amounts: 2, liquids: 3, light: 4, pools: 5, waves: 6,
   stoneRows: 7, stones: 8, stoneSurface: 9, stonePicture: 10, woodSurface: 11, noise: 12, air: 13,
-  airPicture: 14 };
+  airPicture: 14, warmth: 15 };
 const halfWidth = Math.ceil(WIDTH / 2);
 const halfHeight = Math.ceil(HEIGHT / 2);
 
@@ -2804,6 +3127,7 @@ function createRenderer() {
   const woodSurface = createTexture(UNITS.woodSurface, gl.RGBA8, WIDTH * STONE_DETAIL,
     HEIGHT * STONE_DETAIL, gl.LINEAR, gl.MIRRORED_REPEAT);
   const noise = createTexture(UNITS.noise, gl.RGBA8, NOISE_SIZE, NOISE_SIZE, gl.LINEAR, gl.REPEAT);
+  const warmth = createTexture(UNITS.warmth, gl.RGBA8, halfWidth, halfHeight, gl.LINEAR);
   const air = createTexture(UNITS.air, gl.RGBA8, halfWidth, halfHeight, gl.LINEAR);
   const airPicture = createTexture(UNITS.airPicture, gl.RGBA8, WIDTH, HEIGHT, gl.LINEAR);
   const picture = createTexture(UNITS.stonePicture, gl.RGBA8, WIDTH * STONE_DETAIL,
@@ -2814,6 +3138,7 @@ function createRenderer() {
       rows: createTarget(rows),
       amounts: createTarget(amounts),
       liquids: createTarget(liquids),
+      warmth: createTarget(warmth),
       stoneRows: createTarget(stoneRows),
       stones: createTarget(stones),
       stonePicture: createTarget(picture),
@@ -2826,6 +3151,7 @@ function createRenderer() {
     blurRows: createProgram(FULL_TARGET, BLUR_ROWS),
     blurColumns: createProgram(FULL_TARGET, BLUR_COLUMNS),
     liquids: createProgram(FULL_TARGET, LIQUID_COLORS),
+    warmth: createProgram(FULL_TARGET, WARMTH),
     screens: new Map(), // Versions of the last step, see getScreen().
     outline: createProgram(FULL_TARGET, OUTLINE),
     bubbles: createProgram(BUBBLE_CORNERS, BUBBLES),
@@ -2841,7 +3167,7 @@ function createRenderer() {
 
   // Values that never change.
   for (const { program, uniforms } of [
-    renderer.blurRows, renderer.blurColumns, renderer.liquids,
+    renderer.blurRows, renderer.blurColumns, renderer.liquids, renderer.warmth,
     renderer.stoneRows, renderer.stoneColumns, renderer.stonePicture, renderer.airPicture]) {
     setTextures(program, uniforms);
     if (uniforms.unit) gl.uniform1f(uniforms.unit, UNIT);
@@ -2900,6 +3226,7 @@ function createRenderer() {
   stoneStep = 0;
   reshaped.fill(1);
   restoned.fill(1);
+  rewarmed.fill(1);
 }
 
 // Copies a rectangle of the grid image to the graphics card.
@@ -2973,6 +3300,10 @@ function drawScreen() {
     runProgram(renderer.liquids, targets.liquids, halfWidth, halfHeight);
   }
 
+  if (rewarmed.includes(1)) {
+    runOnChunks(renderer.warmth, targets.warmth, rewarmed, 1, 2, 2);
+    rewarmed.fill(0);
+  }
   if (hasStone) updateStone();
 
   const hasHeat = hasLava || puffCount > 0;
@@ -3012,8 +3343,8 @@ function updateStone() {
   }
   do {
     const cells = 1 / STONE_DETAIL;
-    if (stoneStep === 0) runOnChunks(renderer.stoneRows, targets.stoneRows, stoneMarks, 0, 1, 1);
-    if (stoneStep === 1) runOnChunks(renderer.stoneColumns, targets.stones, stoneMarks, 1, 1, 1);
+    if (stoneStep === 0) runOnChunks(renderer.stoneRows, targets.stoneRows, stoneMarks, 0, 1, 1, FADING);
+    if (stoneStep === 1) runOnChunks(renderer.stoneColumns, targets.stones, stoneMarks, 1, 1, 1, FADING);
     if (stoneStep === 2) runOnChunks(renderer.stonePicture, targets.stonePicture, stoneMarks, 2, cells, cells);
     stoneStep = (stoneStep + 1) % 3;
   } while (!isSpread && stoneStep !== 0);
@@ -3038,14 +3369,14 @@ function drawOutline() {
 
 // Runs a program only on the marked chunks. "reach" is how many chunks further up and
 // down it is affected by a change. A target may be smaller than the grid: one of its pixels
-// stands for "cellsX" by "cellsY" cells.
-function runOnChunks({ program, uniforms }, target, marks, reach, cellsX, cellsY) {
+// stands for "cellsX" by "cellsY" cells. Chunks with the mark "skipped" are left out.
+function runOnChunks({ program, uniforms }, target, marks, reach, cellsX, cellsY, skipped = 0) {
   const width = CHUNK_SIZE / cellsX;
   const height = CHUNK_SIZE / cellsY;
   const isNeeded = (x, y) => {
     for (let row = Math.max(y - reach, 0); row <= Math.min(y + reach, CHUNKS_Y - 1); row++) {
       const mark = marks[row * CHUNKS_X + x];
-      if (mark === 1 || (mark !== 0 && row === y)) return true;
+      if (mark === 1 || (mark !== 0 && mark !== skipped && row === y)) return true;
     }
     return false;
   };
@@ -3474,7 +3805,7 @@ function frame(now) {
   }
 
   // Keep the last image while nothing changes. Settled grains still twinkle.
-  const isActive = awakeNext.includes(1) || (hasGrains && !paused);
+  const isActive = awakeNext.includes(1) || newStone.includes(1) || (hasGrains && !paused);
   quietFrames = isActive || drawingPointer !== null ? 0 : quietFrames + 1;
   if (quietFrames < 180) renderGrid(elapsed / STEP_TIME);
   drawScreen();
