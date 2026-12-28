@@ -12,11 +12,19 @@
 //            Leave out to use the selected palette instead.
 //   density  Particles push aside anything less dense than themselves.
 //   glow     true makes particles shine while they fall and cool down later.
+//   light    How much light it gives off, for example 1.
 //   stone    true draws the material as smooth, dark rock in a mix of its colors.
+//   wood     true draws the material as wood that can char and glow.
 //   liquid   true draws the material as one smooth body with moving light.
 //   spray    Brush output. Leave out to draw a solid shape instead.
 //   splash   Chance (0 to 1) that a particle bounces after a hard landing.
 //   spread   Liquids only: how far they can flow sideways per step.
+//   flow     Liquids only: below 1 for thick, slow ones.
+//   molten   Liquids only: true draws it glowing, with a dark crust.
+//   air      Fire, steam and smoke: soft puffs that float above the grid and never
+//            block anything. Speeds are in units per step and sizes in units.
+//   lifetime Seconds until it ends, see REACTIONS.
+//   hidden   true for materials without a button.
 //   update   Movement rule, called once per step. Leave out if it never moves.
 const MATERIALS = [
   // Empty space must stay first: a cell value of 0 means "empty".
@@ -33,10 +41,97 @@ const MATERIALS = [
     update: updateLiquid,
   },
   { name: "Wall", colors: [[46, 47, 53], [96, 93, 91]], density: Infinity, stone: true },
+  {
+    name: "Lava",
+    colors: [[255, 178, 46], [226, 62, 10]],
+    density: 1.5,
+    liquid: true,
+    molten: true,
+    light: 1.5,
+    spray: 1.1,
+    splash: 0,
+    spread: 3,
+    flow: 0.16,
+    update: updateLiquid,
+  },
+  { name: "Wood", colors: [[74, 45, 27], [150, 101, 60]], density: Infinity, wood: true },
+  {
+    name: "Fire",
+    colors: [[255, 196, 70], [255, 92, 18]],
+    density: 0.1,
+    light: 0.03,
+    spray: 0.24,
+    lifetime: 1,
+    air: { limit: 1500, speed: 0.8, sway: 0.09, size: [15, 8], strength: 0.12 },
+  },
+  // These have no button. They only appear through reactions.
+  { name: "Embers", colors: [[255, 120, 30], [190, 40, 10]], density: Infinity, wood: true, light: 0.9, lifetime: 7, hidden: true },
+  { name: "Wet Wood", colors: [[74, 45, 27], [150, 101, 60]], density: Infinity, wood: true, lifetime: 10, hidden: true },
+  {
+    name: "Steam",
+    colors: [[214, 226, 232], [176, 192, 204]],
+    density: 0.1,
+    lifetime: 3.6,
+    hidden: true,
+    air: { limit: 420, speed: 0.42, sway: 0.2, size: [9, 34], strength: 0.075 },
+  },
+  {
+    name: "Smoke",
+    colors: [[92, 92, 98], [60, 60, 66]],
+    density: 0.1,
+    lifetime: 2.2,
+    hidden: true,
+    air: { limit: 170, speed: 0.5, sway: 0.24, size: [7, 26], strength: 0.075 },
+  },
+];
+
+// --- Reactions -------------------------------------------------------------
+
+// Everything that materials do to each other. To add a reaction, add an entry:
+//
+//   when       The material that reacts. It is the one that is checked in every step.
+//   meets      What it has to touch. Leave out for changes that need nothing else.
+//   chance     How likely it is in each step (0 to 1).
+//   turnsInto  What it becomes. Leave out if it stays as it is.
+//   otherInto  What the other material becomes. Leave out if it stays as it is.
+//   adds       Something that appears between them.
+//   reach      Also works at this distance, in units.
+//   area       Changes everything of its kind within this distance, in units.
+//   solid      true: the area becomes one solid piece, without small gaps in between.
+//   resting    true: only if it lies on something, not while it is falling.
+//   ends       true: only after its lifetime is over.
+const NOTHING = "Eraser"; // Empty space.
+const REACTIONS = [
+  // Lava cools down to stone in water. While it sinks, it only makes some steam.
+  { when: "Lava", meets: "Water", chance: 0.004, area: 3.5, solid: true, resting: true, turnsInto: "Wall", otherInto: "Steam" },
+  { when: "Lava", meets: "Water", chance: 0.04, otherInto: "Steam" },
+  { when: "Lava", meets: "Wood", chance: 0.03, otherInto: "Embers" },
+
+  // Wood catches fire, glows and burns away from the outside.
+  { when: "Fire", meets: "Wood", chance: 0.05, reach: 3, otherInto: "Embers" },
+  { when: "Embers", meets: "Wood", chance: 0.06, reach: 3, otherInto: "Embers" },
+  { when: "Embers", meets: NOTHING, chance: 0.026, adds: "Fire" },
+  { when: "Embers", meets: NOTHING, chance: 0.0006, adds: "Smoke" },
+  { when: "Embers", meets: NOTHING, chance: 0.05, ends: true, turnsInto: NOTHING },
+  { when: "Embers", chance: 0.003, ends: true, turnsInto: NOTHING },
+
+  // Water puts out fire.
+  { when: "Fire", meets: "Water", chance: 0.5, turnsInto: "Steam" },
+  { when: "Embers", meets: "Water", chance: 0.2, area: 3, turnsInto: "Wet Wood", otherInto: "Steam" },
+  { when: "Embers", meets: "Wet Wood", chance: 0.2, reach: 3, turnsInto: "Wet Wood" },
+  { when: "Wet Wood", chance: 0.1, ends: true, turnsInto: "Wood" },
+
+  // How puffs end.
+  { when: "Fire", chance: 0.16, ends: true, turnsInto: "Smoke" },
+  { when: "Steam", chance: 0.2, ends: true, turnsInto: "Water" },
 ];
 
 const EMPTY = 0;
 const SAND = 1;
+const findMaterial = (name) => MATERIALS.findIndex((material) => material.name === name);
+const FIRE = findMaterial("Fire");
+const EMBERS = findMaterial("Embers");
+const LAVA = findMaterial("Lava");
 
 // Typed copies of the properties that are read for every cell.
 const DENSITY = Float32Array.from(MATERIALS, (material) => material.density);
@@ -45,6 +140,9 @@ const IS_LIQUID = Uint8Array.from(MATERIALS, (material) => (material.liquid ? 1 
 const IS_GRAIN = Uint8Array.from(MATERIALS, (material) => (material.update && !material.liquid ? 1 : 0));
 const IS_STONE = Uint8Array.from(MATERIALS, (material) => (material.stone ? 1 : 0));
 const IS_GLOWING = Uint8Array.from(MATERIALS, (material) => (material.glow ? 1 : 0));
+const IS_WOOD = Uint8Array.from(MATERIALS, (material) => (material.wood ? 1 : 0));
+const LIGHT = Float32Array.from(MATERIALS, (material) => material.light ?? 0);
+const FLOW = Float32Array.from(MATERIALS, (material) => material.flow ?? 1);
 
 // --- Palettes --------------------------------------------------------------
 
@@ -229,7 +327,11 @@ function removeCell(x, y) {
 function clearGrid() {
   for (const array of [cells, grounded, heat, velocityX, velocityY]) array.fill(0);
   bubbles.length = 0;
-  hasStone = false; // Set again as soon as stone is drawn.
+  sparks.length = 0;
+  puffCount = 0;
+  puffsOfKind.fill(0);
+  hasStone = false; // Set again as soon as they are drawn.
+  hasLava = false;
   awakeNext.fill(1);
 }
 
@@ -237,6 +339,7 @@ function clearGrid() {
 
 const GRAVITY = 0.15 * UNIT; // Speed gained per step.
 const MAX_SPEED = 5.5 * UNIT; // Cells per step.
+const THICK_SPEED = 3.2 * UNIT; // Top speed of thick liquids.
 const SINK_SPEED = 2.4 * UNIT; // Top speed inside a liquid.
 const SPLASH_SPEED = 2.5 * UNIT; // Slowest landing that can splash.
 const ROLL_SPEED = 3 * UNIT; // Top speed on a slope.
@@ -415,6 +518,8 @@ function travel(x, y, dx, dy) {
 function isGrounded(x, y) {
   if (y === HEIGHT - 1) return true;
   const below = (y + 1) * WIDTH + x;
+  // Lava sinks through water, so water does not hold it up.
+  if (cells[below - WIDTH] === LAVA && DENSITY[cells[below]] < DENSITY[LAVA]) return false;
   return cells[below] !== EMPTY && (IS_FIXED[cells[below]] !== 0 || grounded[below] !== 0);
 }
 
@@ -433,7 +538,7 @@ function fall(x, y, material) {
   const density = material.density;
   const index = y * WIDTH + x;
   let vx = velocityX[index] * 0.99; // A little air drag.
-  let vy = Math.min(velocityY[index] + GRAVITY, MAX_SPEED);
+  let vy = Math.min(velocityY[index] + GRAVITY, material.flow ? THICK_SPEED : MAX_SPEED);
 
   const distance = randomRound(vy);
   const startY = y;
@@ -454,7 +559,7 @@ function fall(x, y, material) {
     // Faster than anything can sink, so it has just come from the air.
     if (vy > SINK_SPEED + 2 * GRAVITY) {
       addRipple(x, 0.04 / UNIT_AREA);
-      if (material.glow && Math.random() < 0.05 / UNIT_AREA) addBubble(x, y);
+      if (material.glow && cells[(y + 1) * WIDTH + x] !== LAVA && Math.random() < 0.05 / UNIT_AREA) addBubble(x, y);
       if (material.glow) addLight(lightPulses, x, y, colorIndex[y * WIDTH + x] * 3, 0.2 / UNIT_AREA);
     }
     vx *= 0.85;
@@ -465,7 +570,7 @@ function fall(x, y, material) {
       const below = (y + 1) * WIDTH + x;
       if (isSupported(material, x, y)) {
         // Landed. Hard landings may splash, the rest keep some sideways speed.
-        if (material.liquid && vy > SPLASH_SPEED) addRipple(x, 0.012 / UNIT_AREA);
+        if (material.liquid && !material.flow && vy > SPLASH_SPEED) addRipple(x, 0.012 / UNIT_AREA);
         const splashes = vy > SPLASH_SPEED && Math.random() < material.splash;
         vx = splashes ? randomSpread() * vy * 0.3 : vx * 0.6 + randomSpread() * vy * 0.2;
         vy = splashes ? -vy * (0.1 + Math.random() * 0.2) : 0;
@@ -648,7 +753,7 @@ function pushSideways(x, y, side, material) {
       top = nextTop;
     }
     if (top === HEIGHT) break;
-    const speed = Math.sqrt(2 * GRAVITY * (y - top));
+    const speed = Math.sqrt(2 * GRAVITY * (y - top)) * Math.sqrt(FLOW[id]);
     if (top === y || pushed > speed) break;
 
     const target = y * WIDTH + x + side * (opening + pushed);
@@ -809,7 +914,7 @@ function levelPool(startX, startY, id) {
     if (poolSurface[x] === COVERED) continue;
     const difference = poolSurface[x] - level; // Positive if the column is too low.
     if (Math.abs(difference) < 1) continue;
-    const count = randomRound(Math.max(Math.abs(difference) * LEVEL_RATE, 0.1));
+    const count = randomRound(Math.max(Math.abs(difference) * LEVEL_RATE, 0.1) * FLOW[id]);
     for (let i = 0; i < count; i++) {
       if (difference < 0) highColumns[high++] = x;
       else lowColumns[low++] = x;
@@ -859,7 +964,10 @@ function isStuck(x, y, index) {
   return isSupported(MATERIALS[cells[index]], x, y);
 }
 
+let stepCount = 0;
+
 function step() {
+  stepCount++;
   searchedLeft.fill(WIDTH);
   columnBottom.fill(-1);
   [awake, awakeNext] = [awakeNext, awake];
@@ -881,13 +989,370 @@ function step() {
       for (let j = 0; j <= last - first; j++) {
         const x = leftToRight ? first + j : last - j;
         const index = y * WIDTH + x;
-        if (cells[index] === EMPTY || moved[index] !== 0 || isStuck(x, y, index)) continue;
-        const material = MATERIALS[cells[index]];
+        const id = cells[index];
+        if (id === EMPTY || moved[index] !== 0) continue;
+        if (BURNS[id] !== 0 && (x + y * 2 + stepCount) % BURN_TURNS !== 0) {
+          awakeNext[chunkRow + chunkX] = 1; // Not its turn yet.
+          continue;
+        }
+        if (REACTS[id] !== 0 && react(x, y, index, id)) continue;
+        if (isStuck(x, y, index)) continue;
+        if (FLOW[id] < 1 && grounded[index] !== 0 && Math.random() > FLOW[id]) {
+          wake(x, y); // Thick liquids skip most of their turns.
+          continue;
+        }
+        const material = MATERIALS[id];
         if (material.update) material.update(x, y, material);
       }
     }
   }
   levelPools();
+  updatePuffs();
+  updateSparks();
+}
+
+// --- Reactions between cells -----------------------------------------------
+
+// The table above, prepared for quick access: the reactions of each pair of materials,
+// those with a reach and those that need no other material.
+const BURN_TURNS = 4; // Burning cells take turns, because a big fire has very many of them.
+const BURNS = Uint8Array.from(MATERIALS, ({ lifetime, air }) => (lifetime && !air ? 1 : 0));
+const REACTS = Uint8Array.from(MATERIALS, ({ name }) => (REACTIONS.some(({ when }) => when === name) ? 1 : 0));
+const reactionsOfPair = new Array(MATERIALS.length ** 2).fill(null);
+const farReactions = MATERIALS.map(() => ({ reach: 0, byOther: MATERIALS.map(() => null) }));
+const ownReactions = MATERIALS.map(() => []);
+for (const entry of REACTIONS) {
+  const names = [entry.when, entry.meets, entry.turnsInto, entry.otherInto, entry.adds];
+  const [id, other, turnsInto, otherInto, adds] = names.map((name) => {
+    if (name !== undefined && findMaterial(name) < 0) throw new Error(`Unknown material: ${name}`);
+    return name === undefined ? -1 : findMaterial(name);
+  });
+  // The number of cells along an edge depends on the grid, the number of puffs must not.
+  const chance = entry.chance * (BURNS[id] !== 0 ? BURN_TURNS : 1) / (adds >= 0 ? UNIT : 1);
+  const reach = (entry.reach ?? 0) * UNIT;
+  const reaction = { ...entry, id, other, turnsInto, otherInto, adds, chance, area: Math.round((entry.area ?? 0) * UNIT) };
+  if (other < 0) ownReactions[id].push(reaction);
+  else if (reach > 0) {
+    farReactions[id].reach = Math.max(farReactions[id].reach, reach);
+    farReactions[id].byOther[other] = reaction;
+  }
+  else (reactionsOfPair[id * MATERIALS.length + other] ??= []).push(reaction);
+}
+const LIFETIME = Float32Array.from(MATERIALS, ({ lifetime = 0 }) => lifetime * 60); // Steps.
+const NEIGHBOR_X = [0, -1, 1, 0];
+const NEIGHBOR_Y = [-1, 0, 0, 1];
+
+// Checks everything a cell can react with. Returns true if it has become something else.
+// Burning wood stores its age in "heat": 0 when it catches fire, 1 at its end.
+function react(x, y, index, id) {
+  const hasEnded = LIFETIME[id] === 0 || heat[index] >= 1;
+  if (LIFETIME[id] !== 0) {
+    wake(x, y);
+    heat[index] += (BURN_TURNS * getBurnSpeed(x, y)) / LIFETIME[id];
+    for (const reaction of ownReactions[id]) {
+      if (reaction.ends && !hasEnded || Math.random() >= reaction.chance) continue;
+      applyReaction(reaction, x, y, x, y);
+      return true;
+    }
+  }
+  for (let i = 0; i < 4; i++) {
+    const nextX = x + NEIGHBOR_X[i];
+    const nextY = y + NEIGHBOR_Y[i];
+    if (!isInside(nextX, nextY)) continue;
+    const reactions = reactionsOfPair[id * MATERIALS.length + cells[nextY * WIDTH + nextX]];
+    if (reactions === null) continue;
+    for (const reaction of reactions) {
+      if (reaction.ends && !hasEnded || reaction.resting && grounded[index] === 0) continue;
+      wake(x, y); // Stay awake until it happens.
+      if (Math.random() >= reaction.chance) continue;
+      applyReaction(reaction, x, y, nextX, nextY);
+      if (cells[index] !== id) return true;
+      break; // The other cell may have changed too.
+    }
+  }
+  reactFar(x, y, id);
+  return false;
+}
+
+// For reactions with a reach, one random cell nearby is checked per turn. This gives fire
+// a natural, uneven front.
+function reactFar(x, y, id) {
+  const { reach, byOther } = farReactions[id];
+  if (reach === 0) return;
+  const otherX = Math.round(x + randomSpread() * reach);
+  const otherY = Math.round(y + randomSpread() * reach);
+  if (!isInside(otherX, otherY)) return;
+  const reaction = byOther[cells[otherY * WIDTH + otherX]];
+  if (reaction !== null && Math.random() < reaction.chance) applyReaction(reaction, x, y, otherX, otherY);
+}
+
+// Whether there is something solid within a distance.
+function isNearSolid(x, y, radius) {
+  if (y + radius >= HEIGHT) return true;
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      if (dx * dx + dy * dy > radius * radius || !isInside(x + dx, y + dy)) continue;
+      if (isSolid(cells[(y + dy) * WIDTH + x + dx])) return true;
+    }
+  }
+  return false;
+}
+
+function applyReaction({ id, other, turnsInto, otherInto, adds, area, solid }, x, y, otherX, otherY) {
+  // New stone grows from what is solid already, or as a crust where a lot of both meet.
+  // Otherwise small stones would appear in the middle of the lava and stay in the air.
+  let isDense = false;
+  if (solid) {
+    const share = getShare(other, x, y, area);
+    isDense = share > 0.12 && getShare(id, x, y, area) > 0.35;
+    if (!(isDense && share > 0.42) && !isNearSolid(x, y, isDense ? area : 1)) return;
+    if (!isDense) area = 1;
+  }
+  // What spreads from one cell to the next gets weaker on the way: it starts older.
+  let age = -1;
+  if (other >= 0 && turnsInto === other) {
+    age = heat[otherY * WIDTH + otherX] + Math.hypot(otherX - x, otherY - y) / SPREAD_DISTANCE;
+    if (age >= 1) return;
+  }
+  if (otherInto >= 0) transform(otherX, otherY, otherInto);
+  // Fewer flames start below the wood, because they would hide it.
+  if (adds >= 0 && (otherY <= y || Math.random() < 0.25)) addPuff(adds, otherX, otherY);
+  if (turnsInto < 0) return;
+  for (let areaY = Math.max(y - area, 0); areaY <= Math.min(y + area, HEIGHT - 1); areaY++) {
+    for (let areaX = Math.max(x - area, 0); areaX <= Math.min(x + area, WIDTH - 1); areaX++) {
+      const found = cells[areaY * WIDTH + areaX];
+      if (found !== id && !(isDense && found === other)) continue;
+      if ((areaX - x) ** 2 + (areaY - y) ** 2 <= area * area) transform(areaX, areaY, turnsInto);
+    }
+  }
+  if (age >= 0) heat[y * WIDTH + x] = age;
+}
+
+const SPREAD_DISTANCE = 45 * UNIT;
+
+function isSolid(id) {
+  return id !== EMPTY && IS_FIXED[id] !== 0;
+}
+
+// How much of a circle consists of one material, 0 to 1. Every other row is enough.
+function getShare(id, x, y, radius) {
+  let count = 0;
+  let total = 0;
+  for (let dy = -radius; dy <= radius; dy += 2) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      if (dx * dx + dy * dy > radius * radius || !isInside(x + dx, y + dy)) continue;
+      total++;
+      if (cells[(y + dy) * WIDTH + x + dx] === id) count++;
+    }
+  }
+  return count / total;
+}
+
+// Turns a cell into another material. A puff stands for several cells.
+const CELLS_PER_PUFF = 0.9 * UNIT_AREA;
+
+function transform(x, y, id) {
+  const index = y * WIDTH + x;
+  if (id === EMPTY || MATERIALS[id].air) {
+    removeCell(x, y);
+    if (id !== EMPTY && Math.random() * CELLS_PER_PUFF < 1) addPuff(id, x, y);
+    return;
+  }
+  const burn = IS_WOOD[cells[index]] !== 0 ? getBurn(index) : 0;
+  const grain = colorIndex[index] & 1;
+  setCell(x, y, id);
+  if (IS_WOOD[id] === 0) return;
+  // Wood keeps the direction of its grain and how far it is charred, see getBurn().
+  colorIndex[index] = id * COLORS_PER_ROW + (Math.round(Math.min(burn, 0.5) * 254) << 1) + grain;
+  if (id === EMBERS) heat[index] = burn * CATCHING;
+}
+
+// How burnt a cell of wood looks: up to 0.5 it is charred, above that it glows. New
+// embers take a while to get there, and get a little darker again before they fall apart.
+// Wood that does not burn holds the value next to the direction of its grain.
+const CATCHING = 0.2; // Part of the lifetime until embers glow fully.
+
+function getBurn(index) {
+  if (cells[index] !== EMBERS) return ((colorIndex[index] & 255) >> 1) / 254;
+  const age = heat[index];
+  return Math.min(age / CATCHING, 1) - 0.22 * Math.min(Math.max(age - 0.6, 0) * 2.5, 1);
+}
+
+// Some parts burn faster than others, so wood breaks up unevenly. Calculated once, with one
+// value for each square of 4x4 cells.
+const burnSpeedWidth = (WIDTH >> 2) + 1;
+const burnSpeed = Float32Array.from({ length: burnSpeedWidth * ((HEIGHT >> 2) + 1) }, (_, i) => {
+  const x = ((i % burnSpeedWidth) * 4) / UNIT;
+  const y = (Math.floor(i / burnSpeedWidth) * 4) / UNIT;
+  return 1 + 0.35 * Math.sin(x * 0.11 + Math.sin(y * 0.09) * 2) + 0.25 * Math.sin(x * 0.043 + 1.7);
+});
+
+function getBurnSpeed(x, y) {
+  return burnSpeed[(y >> 2) * burnSpeedWidth + (x >> 2)];
+}
+
+// --- Fire, steam and smoke -------------------------------------------------
+
+// Soft puffs that rise through the air. They are not part of the grid, so they never
+// get in the way of sand or water, but they react with the cells they touch.
+const MAX_PUFFS = MATERIALS.reduce((sum, { air }) => sum + (air ? air.limit : 0), 0);
+const puffKind = new Uint8Array(MAX_PUFFS); // Index of the material.
+const puffX = new Float32Array(MAX_PUFFS);
+const puffY = new Float32Array(MAX_PUFFS);
+const puffSpeedX = new Float32Array(MAX_PUFFS); // Cells per step.
+const puffSpeedY = new Float32Array(MAX_PUFFS);
+const puffAge = new Float32Array(MAX_PUFFS); // 0 to 1.
+const puffPace = new Float32Array(MAX_PUFFS); // Added to the age in each step.
+const puffPhase = new Float32Array(MAX_PUFFS);
+let puffCount = 0;
+const puffsOfKind = new Uint16Array(MATERIALS.length);
+
+function addPuff(id, x, y) {
+  const { air } = MATERIALS[id];
+  if (puffsOfKind[id] >= air.limit) return;
+  puffsOfKind[id]++;
+  const i = puffCount++;
+  puffKind[i] = id;
+  puffX[i] = x + Math.random();
+  puffY[i] = y + Math.random();
+  puffSpeedX[i] = randomSpread() * air.sway * UNIT;
+  puffSpeedY[i] = -air.speed * (0.3 + Math.random() * 0.3) * UNIT;
+  puffAge[i] = 0;
+  puffPace[i] = 1 / (LIFETIME[id] * (0.7 + Math.random() * 0.6));
+  puffPhase[i] = Math.random() * Math.PI * 2;
+}
+
+function removePuff(i) {
+  puffsOfKind[puffKind[i]]--;
+  puffCount--;
+  // The last one takes its place.
+  for (const array of [puffKind, puffX, puffY, puffSpeedX, puffSpeedY, puffAge, puffPace, puffPhase]) {
+    array[i] = array[puffCount];
+  }
+}
+
+function updatePuffs() {
+  for (let i = puffCount - 1; i >= 0; i--) {
+    const id = puffKind[i];
+    const { speed, sway } = MATERIALS[id].air;
+    puffAge[i] += puffPace[i];
+    puffPhase[i] += 0.05;
+    puffSpeedY[i] += (-speed * UNIT - puffSpeedY[i]) * 0.06;
+    puffSpeedX[i] += (Math.sin(puffPhase[i]) * sway * UNIT - puffSpeedX[i]) * 0.05;
+    if (puffAge[i] >= 1 || puffY[i] < 0) {
+      endPuff(i, id);
+      continue;
+    }
+    if (!movePuff(i)) {
+      removePuff(i);
+      continue;
+    }
+    const x = puffX[i] | 0;
+    const y = puffY[i] | 0;
+    if (touchCell(id, x, y)) {
+      removePuff(i);
+      continue;
+    }
+    if (LIGHT[id] !== 0) {
+      addLight(lightPulses, x, y, (id * COLORS_PER_ROW + 150) * 3, LIGHT[id] * (1 - puffAge[i]));
+    }
+  }
+}
+
+function isOpenForPuffs(x, y) {
+  if (!isInside(x, y)) return false;
+  const id = cells[y * WIDTH + x];
+  return id === EMPTY || IS_LIQUID[id] !== 0;
+}
+
+// Rises, or slides along whatever is in the way. Returns false if it is enclosed.
+function movePuff(i) {
+  const x = puffX[i];
+  const y = puffY[i];
+  let nextX = x + puffSpeedX[i];
+  const nextY = y + puffSpeedY[i];
+  if (nextY < 0 || isOpenForPuffs(nextX | 0, nextY | 0)) {
+    puffX[i] = Math.min(Math.max(nextX, 0), WIDTH - 1);
+    puffY[i] = nextY;
+    return nextX >= 0 && nextX < WIDTH;
+  }
+  const side = puffSpeedX[i] < 0 ? -1 : 1;
+  nextX = x + side * 0.5 * UNIT;
+  if (isOpenForPuffs(nextX | 0, y | 0)) puffX[i] = nextX;
+  else puffSpeedX[i] *= -1;
+  puffSpeedY[i] *= 0.7;
+  puffAge[i] += 0.02; // Does not gather below a ceiling.
+  return isOpenForPuffs(x | 0, y | 0);
+}
+
+// Lets a puff react with a cell. Returns true if this uses up the puff.
+function touchCell(id, x, y) {
+  if (!isInside(x, y)) return false;
+  const reactions = reactionsOfPair[id * MATERIALS.length + cells[y * WIDTH + x]];
+  if (reactions !== null) {
+    for (const { chance, turnsInto, otherInto } of reactions) {
+      if (Math.random() >= chance) continue;
+      if (otherInto >= 0) transform(x, y, otherInto);
+      if (turnsInto < 0) continue;
+      if (turnsInto !== EMPTY) addPuff(turnsInto, x, y);
+      return true;
+    }
+  }
+  reactFar(x, y, id);
+  return false;
+}
+
+function endPuff(i, id) {
+  const x = puffX[i] | 0;
+  const y = puffY[i] | 0;
+  removePuff(i);
+  if (!isInside(x, y)) return;
+  for (const { chance, turnsInto } of ownReactions[id]) {
+    if (Math.random() >= chance) continue;
+    if (MATERIALS[turnsInto].air) addPuff(turnsInto, x, y);
+    else addDrop(turnsInto, x, y);
+    return;
+  }
+}
+
+// A small, round drop, for example of steam that has cooled down.
+function addDrop(id, centerX, centerY) {
+  const radius = 0.8 * UNIT;
+  const reach = Math.ceil(radius);
+  for (let y = centerY - reach; y <= centerY + reach; y++) {
+    for (let x = centerX - reach; x <= centerX + reach; x++) {
+      if ((x - centerX) ** 2 + (y - centerY) ** 2 > radius * radius) continue;
+      if (isInside(x, y) && cells[y * WIDTH + x] === EMPTY) setCell(x, y, id);
+    }
+  }
+}
+
+// A few sparks fly up from the fire. They are only drawn.
+const MAX_SPARKS = 36;
+const sparks = []; // { x, y, size, speedX, speedY, phase, age, pace }
+const SPARK_CHANCE = 0.0007; // For each flame in each step.
+
+function updateSparks() {
+  if (sparks.length < MAX_SPARKS && Math.random() < puffsOfKind[FIRE] * SPARK_CHANCE) {
+    const i = (Math.random() * puffCount) | 0;
+    if (puffKind[i] === FIRE) {
+      sparks.push({ x: puffX[i], y: puffY[i], speedX: randomSpread() * 0.35 * UNIT,
+        speedY: -(0.7 + Math.random() * 0.6) * UNIT, phase: Math.random() * 6, age: 0,
+        pace: 1 / (60 + Math.random() * 70) });
+    }
+  }
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const spark = sparks[i];
+    spark.age += spark.pace;
+    spark.size = Math.min(1.6 * (1 - spark.age), 1) * UNIT;
+    spark.phase += 0.11;
+    spark.speedY *= 0.99;
+    spark.x += spark.speedX + Math.sin(spark.phase) * 0.22 * UNIT;
+    spark.y += spark.speedY;
+    const x = Math.floor(spark.x);
+    const y = Math.floor(spark.y);
+    if (spark.age >= 1 || !isInside(x, y) || cells[y * WIDTH + x] !== EMPTY) sparks.splice(i, 1);
+  }
 }
 
 // --- Ripples and auto mode -------------------------------------------------
@@ -1048,8 +1513,17 @@ const TRAIL_ALPHA = 180; // Trails are never more opaque than this.
 // Marks for liquid cells, stored as alpha. Trails never get this transparent.
 const RESTING_LIQUID = 1;
 const FALLING_LIQUID = 2;
-const STONE = 250; // Marks for stone, which is also drawn by the shaders.
-const STONE_BELOW_SAND = 251; // Drawn as a full cell, so there is no gap below the sand.
+// Marks for stone and wood, which are also drawn by the shaders. Next to sand they are drawn
+// as full cells, so there is no gap below it. Red holds how burnt the wood is, green the
+// direction of its grain.
+const STONE = 250;
+const STONE_BELOW_SAND = 251;
+const WOOD = 252;
+const WOOD_BELOW_SAND = 253;
+
+function isSolidMark(alpha) {
+  return alpha >= STONE && alpha <= WOOD_BELOW_SAND;
+}
 const pixelTable = new Uint32Array(colorTable.length / 3);
 for (let i = 0; i < pixelTable.length; i++) {
   const id = Math.min((i / COLORS_PER_ROW) | 0, MATERIALS.length);
@@ -1093,9 +1567,12 @@ const TRAIL = 0.72; // How much of a light trail is left after one step.
 const upload = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks with new pixels.
 const reshaped = new Uint8Array(CHUNKS_X * CHUNKS_Y).fill(1); // Liquid or its limits changed.
 const restoned = new Uint8Array(CHUNKS_X * CHUNKS_Y).fill(1); // Stone was added or erased.
-let hasStone = false; // True if there may be stone.
+let hasStone = false; // True if there may be stone or wood.
+const GLOWING = 2; // Value in "restoned": only the glow of embers has changed.
+let frameCount = 0;
 const COOLING = 2; // Value in "redraw": nothing but cooling grains.
 const waitedSteps = new Float32Array(CHUNKS_X * CHUNKS_Y); // Since a chunk was skipped.
+let hasLava = false; // True if there may be lava.
 let hasGrains = false; // True if there may be glowing grains.
 
 // How the current frame changes heat and trails, see renderGrid().
@@ -1111,6 +1588,7 @@ function renderGrid(steps) {
   trailLeft = Math.pow(TRAIL, steps);
   heating = 1 - Math.pow(0.85, simulatedSteps);
   updateTwinkles(simulatedSteps);
+  frameCount++;
 
   for (let chunkY = 0; chunkY < CHUNKS_Y; chunkY++) {
     for (let chunkX = 0; chunkX < CHUNKS_X; chunkX++) {
@@ -1161,6 +1639,7 @@ function drawChunk(chunkX, chunkY, chunk) {
   let isChanging = false; // True if it has to be drawn again in the next frame.
   let isCooling = false;
   let isReshaped = false;
+  let isBurning = false;
 
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
@@ -1169,7 +1648,7 @@ function drawChunk(chunkX, chunkY, chunk) {
       const oldAlpha = pixels[index] >>> 24;
       if (IS_GLOWING[id] !== 0) {
         if (oldAlpha < STONE) isReshaped = true;
-        if (oldAlpha === STONE || oldAlpha === STONE_BELOW_SAND) restoned[chunk] = 1;
+        if (isSolidMark(oldAlpha)) restoned[chunk] = 1;
         if (heat[index] === 0 && velocityY[index] <= FALLING_SPEED) {
           pixels[index] = pixelTable[colorIndex[index]]; // Most grains are settled.
         } else {
@@ -1180,9 +1659,9 @@ function drawChunk(chunkX, chunkY, chunk) {
       } else if (id === EMPTY) {
         if (oldAlpha === 0) continue;
         if (oldAlpha >= STONE || oldAlpha <= FALLING_LIQUID) isReshaped = true;
-        if (oldAlpha === STONE || oldAlpha === STONE_BELOW_SAND) {
+        if (isSolidMark(oldAlpha)) {
           restoned[chunk] = 1;
-          pixels[index] = 0; // Stone leaves no trail.
+          pixels[index] = 0; // Stone and wood leave no trail.
           continue;
         }
         // Fade out the grain or trail that was here before.
@@ -1199,25 +1678,36 @@ function drawChunk(chunkX, chunkY, chunk) {
           cells[index - 1] === EMPTY && cells[index + 1] === EMPTY);
         const mark = id | ((isDrop ? FALLING_LIQUID : RESTING_LIQUID) << 24);
         if (pixels[index] === mark) continue;
-        if (oldAlpha === STONE || oldAlpha === STONE_BELOW_SAND) restoned[chunk] = 1;
+        if (isSolidMark(oldAlpha)) restoned[chunk] = 1;
         pixels[index] = mark;
+        if (id === LAVA) hasLava = true;
         isReshaped = true;
       } else {
         if (oldAlpha < STONE) isReshaped = true;
-        const wasStone = oldAlpha === STONE || oldAlpha === STONE_BELOW_SAND;
-        if ((IS_STONE[id] !== 0) !== wasStone) restoned[chunk] = 1;
-        if (IS_STONE[id] !== 0) {
+        const isWood = IS_WOOD[id] !== 0;
+        if (isWood || IS_STONE[id] !== 0) {
           hasStone = true;
           const touchesSand = (y > 0 && IS_GRAIN[cells[index - WIDTH]] !== 0) ||
             (x > 0 && IS_GRAIN[cells[index - 1]] !== 0) ||
             (x < WIDTH - 1 && IS_GRAIN[cells[index + 1]] !== 0);
-          pixels[index] = (touchesSand ? STONE_BELOW_SAND : STONE) << 24;
+          const mark = isWood ? WOOD : STONE;
+          if ((oldAlpha & 254) !== mark) restoned[chunk] = 1;
+          let color = 0;
+          if (isWood) {
+            color = ((getBurn(index) * 255) | 0) | ((colorIndex[index] & 1) << 15);
+            if (id === EMBERS) isBurning = true;
+            else if ((pixels[index] & 0xffff) !== color) restoned[chunk] = 1;
+          }
+          pixels[index] = ((mark + (touchesSand ? 1 : 0)) << 24) | color;
         } else {
+          if (isSolidMark(oldAlpha)) restoned[chunk] = 1;
           pixels[index] = pixelTable[colorIndex[index]];
         }
       }
     }
   }
+  // Embers change slowly, so only every fourth row of chunks is drawn in each frame.
+  if (isBurning && restoned[chunk] === 0 && (chunkY + frameCount) % 4 === 0) restoned[chunk] = GLOWING;
   if (isReshaped) reshaped[chunk] = 1;
 
   for (let y = top; y < bottom; y += LIGHT_SCALE) {
@@ -1240,6 +1730,10 @@ function measureLightCell(left, top) {
   let green = 0;
   let blue = 0;
   let count = 0;
+  let hotRed = 0;
+  let hotGreen = 0;
+  let hotBlue = 0;
+  let hotCount = 0;
   let liquids = 0;
   let empties = 0;
   for (let y = top; y < bottom; y++) {
@@ -1248,6 +1742,15 @@ function measureLightCell(left, top) {
       const id = cells[index];
       if (id === EMPTY) empties++;
       else if (IS_LIQUID[id] !== 0) liquids++;
+      if (LIGHT[id] !== 0) {
+        const strength = LIGHT[id] * (id === EMBERS ? Math.max(getBurn(index) * 2 - 1, 0) : 1);
+        const color = (id * COLORS_PER_ROW + 150) * 3;
+        hotRed += colorTable[color] * strength;
+        hotGreen += colorTable[color + 1] * strength;
+        hotBlue += colorTable[color + 2] * strength;
+        hotCount++;
+        continue;
+      }
       if (IS_GLOWING[id] === 0 || velocityY[index] > FALLING_SPEED) continue;
       const color = colorIndex[index] * 3;
       red += colorTable[color];
@@ -1258,11 +1761,17 @@ function measureLightCell(left, top) {
   }
   liquidShare[(top / LIGHT_SCALE) * CHUNKS_X * 2 + left / LIGHT_SCALE] =
     liquids + empties > 0 ? liquids / (liquids + empties) : -1;
+  const target = getLightCell(left, top);
+  if (hotCount > 0) {
+    const amount = Math.sqrt(hotCount * 2) / LIGHT_SCALE / hotCount;
+    lightSource[target] += hotRed * amount;
+    lightSource[target + 1] += hotGreen * amount;
+    lightSource[target + 2] += hotBlue * amount;
+  }
   if (count === 0) return;
   hasGrains = true;
   const coverage = Math.sqrt(count * 2) / LIGHT_SCALE; // 1 for a full light cell.
   const amount = (coverage * RESTING_GLOW) / count;
-  const target = getLightCell(left, top);
   lightSource[target] += red * amount;
   lightSource[target + 1] += green * amount;
   lightSource[target + 2] += blue * amount;
@@ -1566,27 +2075,28 @@ float getEdge(float drops) { return 1.0 - smoothstep(0.45, 1.5, drops); }
 `;
 
 // Steps 1 and 2: count what is around each cell, first along rows and then along
-// columns. Red is resting liquid, green is falling liquid, blue is solid. The result
-// is smooth, so half the size of the grid is enough. This saves a lot of time.
+// columns. Red is resting liquid, green is falling liquid, blue is solid and alpha is
+// lava, which is also part of red and green. The result is smooth, so half the size of the grid is enough. This saves a lot of time.
 const BLUR_ROWS = `${SHADER_START}
 uniform sampler2D grid;
 out vec4 result;
 const float WEIGHTS[4] = float[](0.19, 0.15, 0.10, 0.06);
 
-vec3 look(ivec2 cell) {
-  if (cell.x < 0 || cell.x >= textureSize(grid, 0).x) return vec3(0.0, 0.0, 1.0);
-  float kind = texelFetch(grid, cell, 0).a * 255.0;
-  return vec3(kind > 0.5 && kind < 1.5, kind > 1.5 && kind < 2.5, kind > 249.5);
+vec4 look(ivec2 cell) {
+  if (cell.x < 0 || cell.x >= textureSize(grid, 0).x) return vec4(0.0, 0.0, 1.0, 0.0);
+  vec4 found = texelFetch(grid, cell, 0) * 255.0;
+  return vec4(found.a > 0.5 && found.a < 1.5, found.a > 1.5 && found.a < 2.5, found.a > 249.5,
+    found.a > 0.5 && found.a < 2.5 && abs(found.r - ${LAVA}.0) < 0.5);
 }
 
 void main() {
   // The middle of this pixel lies between two columns of cells.
   ivec2 cell = ivec2(int(gl_FragCoord.x) * 2, int(gl_FragCoord.y));
-  vec3 sum = vec3(0.0);
+  vec4 sum = vec4(0.0);
   for (int i = 0; i < 4; i++) {
     sum += (look(cell - ivec2(i, 0)) + look(cell + ivec2(i + 1, 0))) * WEIGHTS[i];
   }
-  result = vec4(sum, 1.0);
+  result = sum;
 }`;
 
 const BLUR_COLUMNS = `${SHADER_START}
@@ -1595,81 +2105,77 @@ out vec4 result;
 const float SHORT[3] = float[](0.26, 0.16, 0.08);
 const float LONG[6] = float[](0.13, 0.115, 0.095, 0.075, 0.05, 0.035);
 
-vec3 look(ivec2 cell) {
-  if (cell.y >= textureSize(rows, 0).y) return vec3(0.0, 0.0, 1.0); // The floor.
-  if (cell.y < 0) return vec3(0.0);
-  return texelFetch(rows, cell, 0).rgb;
+vec4 look(ivec2 cell) {
+  if (cell.y >= textureSize(rows, 0).y) return vec4(0.0, 0.0, 1.0, 0.0); // The floor.
+  if (cell.y < 0) return vec4(0.0);
+  return texelFetch(rows, cell, 0);
 }
 
 void main() {
   ivec2 cell = ivec2(int(gl_FragCoord.x), int(gl_FragCoord.y) * 2);
-  vec2 still = vec2(0.0);
+  vec3 still = vec3(0.0);
   float falling = 0.0;
   for (int i = 0; i < 6; i++) {
-    vec3 both = look(cell - ivec2(0, i)) + look(cell + ivec2(0, i + 1));
-    if (i < 3) still += both.rb * SHORT[i];
+    vec4 both = look(cell - ivec2(0, i)) + look(cell + ivec2(0, i + 1));
+    if (i < 3) still += both.rba * SHORT[i];
     falling += both.g * LONG[i]; // Reaches further, so drops join into streams.
   }
-  result = vec4(still.x, falling, still.y, 1.0);
+  result = vec4(still.x, falling, still.yz);
 }`;
 
-// The outline of stone. Like for liquids, it runs where the amount of stone around a
+// The outline of stone and wood. Like for liquids, it runs where the amount of stone around a
 // cell crosses a limit, which turns the stairs of the grid into smooth curves. Red is
-// a wide average for this, green a narrow one that keeps very small pieces visible.
+// a wide average for this, green a narrow one that keeps very small pieces visible. Blue is
+// the part that is wood, and alpha how burnt it is.
 const STONE_WEIGHTS = "const float WEIGHTS[7] = float[](0.16, 0.145, 0.11, 0.075, 0.045, 0.03, 0.015);";
 
 const STONE_ROWS = `${SHADER_START}
 ${STONE_WEIGHTS}
 uniform sampler2D grid;
 out vec4 result;
-float look(ivec2 cell) {
+vec3 look(ivec2 cell) {
   cell.x = clamp(cell.x, 0, ${WIDTH - 1});
-  float kind = texelFetch(grid, cell, 0).a * 255.0;
-  return kind > ${STONE}.0 - 0.5 && kind < ${STONE_BELOW_SAND}.0 + 0.5 ? 1.0 : 0.0;
+  vec4 found = texelFetch(grid, cell, 0);
+  float kind = found.a * 255.0;
+  if (kind < ${STONE}.0 - 0.5 || kind > ${WOOD_BELOW_SAND}.0 + 0.5) return vec3(0.0);
+  return kind < ${WOOD}.0 - 0.5 ? vec3(1.0, 0.0, 0.0) : vec3(1.0, 1.0, found.r);
 }
 void main() {
   ivec2 cell = ivec2(gl_FragCoord.xy);
-  float here = look(cell);
-  float wide = here * WEIGHTS[0];
-  float narrow = here * 0.5;
+  vec3 here = look(cell);
+  vec3 wide = here * WEIGHTS[0];
+  float narrow = here.r * 0.5;
   for (int i = 1; i < 7; i++) {
-    float both = look(cell - ivec2(i, 0)) + look(cell + ivec2(i, 0));
+    vec3 both = look(cell - ivec2(i, 0)) + look(cell + ivec2(i, 0));
     wide += both * WEIGHTS[i];
-    if (i == 1) narrow += both * 0.25;
+    if (i == 1) narrow += both.r * 0.25;
   }
-  result = vec4(wide, narrow, 0.0, 1.0);
+  result = vec4(wide.r, narrow, wide.gb);
 }`;
 
 const STONE_COLUMNS = `${SHADER_START}
 ${STONE_WEIGHTS}
 uniform sampler2D stoneRows;
 out vec4 result;
-vec2 look(ivec2 cell) {
-  return texelFetch(stoneRows, ivec2(cell.x, clamp(cell.y, 0, ${HEIGHT - 1})), 0).rg;
+vec4 look(ivec2 cell) {
+  return texelFetch(stoneRows, ivec2(cell.x, clamp(cell.y, 0, ${HEIGHT - 1})), 0);
 }
 void main() {
   ivec2 cell = ivec2(gl_FragCoord.xy);
-  vec2 here = look(cell);
-  float wide = here.r * WEIGHTS[0];
+  vec4 here = look(cell);
+  vec3 wide = here.rba * WEIGHTS[0];
   float narrow = here.g * 0.5;
   for (int i = 1; i < 7; i++) {
-    vec2 both = look(cell - ivec2(0, i)) + look(cell + ivec2(0, i));
-    wide += both.r * WEIGHTS[i];
+    vec4 both = look(cell - ivec2(0, i)) + look(cell + ivec2(0, i));
+    wide += both.rba * WEIGHTS[i];
     if (i == 1) narrow += both.g * 0.25;
   }
-  float thin = smoothstep(0.08, 0.42, narrow) * (1.0 - smoothstep(0.28, 0.42, wide));
-  result = vec4(max(wide, 0.62 * thin), 0.0, 0.0, 1.0);
+  float thin = smoothstep(0.08, 0.42, narrow) * (1.0 - smoothstep(0.28, 0.42, wide.r));
+  // The share of wood and how burnt it is do not depend on the amount.
+  result = vec4(max(wide.r, 0.62 * thin), wide.g / max(wide.r, 0.004), wide.b / max(wide.g, 0.004), 1.0);
 }`;
 
-// The surface of the stone for the whole grid. It is drawn only once, so it costs no
-// time later and stays fixed in place: large, soft changes of tone and a few cracks.
-const STONE_SURFACE = `${SHADER_START}
-uniform vec3 darkStone;
-uniform vec3 brightStone;
-uniform float unit;
-out vec4 result;
-
-vec2 random(vec2 p) {
+const NOISE = `vec2 random(vec2 p) {
   vec3 q = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
   q += dot(q, q.yzx + 33.33);
   return fract((q.xx + q.yz) * q.zy);
@@ -1686,8 +2192,17 @@ float noise(vec2 p) {
 float layers(vec2 p) {
   return 0.52 * noise(p) + 0.27 * noise(p * 2.1 + 5.0) + 0.14 * noise(p * 4.3 + 11.0) +
     0.07 * noise(p * 8.9 + 23.0);
-}
+}`;
 
+// The surface of the stone for the whole grid. It is drawn only once, so it costs no
+// time later and stays fixed in place: large, soft changes of tone and a few cracks.
+const STONE_SURFACE = `${SHADER_START}
+uniform vec3 darkStone;
+uniform vec3 brightStone;
+uniform float unit;
+out vec4 result;
+
+${NOISE}
 // Cracks run along the borders between large, irregular blocks.
 float getCrack(vec2 p) {
   p += 9.0 * (vec2(layers(p / 26.0), layers(p / 26.0 + 40.0)) - 0.5);
@@ -1723,16 +2238,124 @@ void main() {
   result = vec4(color, 1.0);
 }`;
 
-// The finished stone, except for the light of the sand. It is only drawn again where
-// stone was added or erased. Alpha is how much the stone covers.
-const STONE_PICTURE = `${SHADER_START}
-uniform sampler2D stones; // The amount of stone.
-uniform sampler2D stoneSurface;
+// The surface of wood, also drawn only once: long fibers, wavy rings and a few knots.
+const WOOD_SURFACE = `${SHADER_START}
+uniform vec3 darkWood;
+uniform vec3 brightWood;
 uniform float unit;
 out vec4 result;
+
+${NOISE}
+
+void main() {
+  vec2 p = gl_FragCoord.xy / ${STONE_DETAIL}.0 / unit;
+  float y = p.y + 7.0 * (layers(vec2(p.x / 75.0, p.y / 26.0) + 9.0) - 0.5);
+
+  // The rings bend around knots, which are spread over the wood at random.
+  vec2 field = p / vec2(74.0, 23.0);
+  vec2 corner = floor(field);
+  vec2 chance = random(corner + 21.0);
+  vec2 offset = (field - corner - 0.25 - 0.5 * random(corner + 4.0)) * vec2(74.0, 23.0) / vec2(2.6, 1.0);
+  float distance = length(offset);
+  float knot = chance.x > 0.62 ? exp(-distance * distance / 7.0) : 0.0;
+  y += sign(offset.y) * knot * 3.2;
+
+  float rings = 0.5 + 0.5 * sin(y * 1.15 + 3.0 * noise(vec2(p.x / 48.0, y / 9.0)));
+  float wide = layers(vec2(p.x / 90.0, y / 8.0) + 31.0);
+  float fibers = noise(vec2(p.x / 11.0, y * 1.9)) * 0.6 + noise(vec2(p.x / 5.0 + 8.0, y * 3.7)) * 0.4;
+  float tone = 0.40 * smoothstep(0.05, 0.95, rings) + 0.42 * wide + 0.30 * fibers - 0.06;
+  // Thin, dark pores along the grain.
+  float pores = smoothstep(0.70, 0.86, noise(vec2(p.x / 9.0 + 50.0, y * 2.6))) * 0.22;
+  vec3 color = mix(darkWood, brightWood, clamp(tone, 0.0, 1.0)) * (1.0 - pores);
+  color *= 1.0 - 0.62 * knot * (0.65 + 0.35 * sin(distance * 3.4));
+  result = vec4(color, 1.0);
+}`;
+
+// Noise that repeats without a seam, for everything that moves: soft clouds in red and
+// green, and in blue the distance to the cracks between irregular plates.
+const NOISE_SIZE = 256;
+const MOVING_NOISE = `${SHADER_START}
+out vec4 result;
+
+${NOISE}
+
+float wrapped(vec2 p, float period) {
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(random(mod(i, period)).x, random(mod(i + vec2(1, 0), period)).x, f.x),
+    mix(random(mod(i + vec2(0, 1), period)).x, random(mod(i + vec2(1, 1), period)).x, f.x), f.y);
+}
+
+float clouds(vec2 p, float offset) {
+  return 0.50 * wrapped(p * 4.0 + offset, 4.0) + 0.28 * wrapped(p * 9.0 + offset, 9.0) +
+    0.15 * wrapped(p * 19.0 + offset, 19.0) + 0.07 * wrapped(p * 41.0 + offset, 41.0);
+}
+
+void main() {
+  vec2 p = gl_FragCoord.xy / ${NOISE_SIZE}.0;
+  vec2 q = p * 7.0 + 0.5 * (vec2(wrapped(p * 14.0, 14.0), wrapped(p * 14.0 + 0.5, 14.0)) - 0.5);
+  vec2 i = floor(q);
+  float nearest = 9.0;
+  float second = 9.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 corner = i + vec2(x, y);
+      float distance = length(corner + random(mod(corner, 7.0) + 13.0) - q);
+      if (distance < nearest) { second = nearest; nearest = distance; }
+      else second = min(second, distance);
+    }
+  }
+  result = vec4(clouds(p, 0.0), clouds(p + 0.37, 0.0), min((second - nearest) * 1.6, 1.0), 1.0);
+}`;
+
+// The finished stone and wood, except for the light of sand and fire. It is only drawn again
+// where something has changed. Alpha is how much it covers.
+const STONE_PICTURE = `${SHADER_START}
+uniform sampler2D grid;
+uniform sampler2D stones; // The amount of stone and wood.
+uniform sampler2D stoneSurface;
+uniform sampler2D woodSurface;
+uniform sampler2D noise;
+uniform float unit;
+uniform float time;
+out vec4 result;
+
+// Wood gets dark, then glows in the cracks between small, charred blocks.
+vec3 getWood(vec2 position, float burn, float shade) {
+  vec2 cell = position * GRID_SIZE;
+  // The grain has the direction of the closest cell of wood.
+  bool isUpright = false;
+  for (int i = 0; i < 5; i++) {
+    vec2 offset = i == 0 ? vec2(0.0) : i == 1 ? vec2(0.0, 3.0) : i == 2 ? vec2(0.0, -3.0) :
+      i == 3 ? vec2(3.0, 0.0) : vec2(-3.0, 0.0);
+    vec4 found = texelFetch(grid, ivec2(clamp(cell + offset, vec2(0.0), GRID_SIZE - 1.0)), 0);
+    if (abs(found.a * 255.0 - ${WOOD}.5) > 0.9) continue;
+    isUpright = found.g > 0.25;
+    break;
+  }
+  vec3 color = texture(woodSurface, (isUpright ? cell.yx : cell) / GRID_SIZE).rgb * shade;
+  if (burn < 0.02) return color;
+
+  vec2 p = cell / unit;
+  vec2 q = isUpright ? p.yx : p;
+  float cracks = texture(noise, q / vec2(105.0, 62.0)).b;
+  float cloud = texture(noise, p / 90.0 + vec2(time * 0.012, -time * 0.017)).r;
+  float char_ = smoothstep(0.05, 0.5, burn);
+  color = mix(color, color * 0.16 + vec3(0.016), char_ * (0.72 + 0.28 * smoothstep(0.0, 0.3, cracks)));
+
+  float glow = smoothstep(0.45, 1.0, burn);
+  float heat = glow * (0.30 + 0.95 * smoothstep(0.30, 0.72, cloud)) *
+    (0.38 + 0.95 * (1.0 - smoothstep(0.02, 0.42, cracks)));
+  vec3 ember = mix(vec3(0.62, 0.07, 0.01), vec3(1.0, 0.42, 0.06), smoothstep(0.15, 0.65, heat));
+  ember = mix(ember, vec3(1.0, 0.80, 0.36), smoothstep(0.65, 1.25, heat));
+  return color * (1.0 - 0.6 * glow) + ember * min(heat * 1.5, 1.0);
+}
+
 void main() {
   vec2 position = gl_FragCoord.xy / ${STONE_DETAIL}.0 / GRID_SIZE;
-  float amount = texture(stones, position).r;
+  vec3 here = texture(stones, position).rgb;
+  float amount = here.r;
   float coverage = clamp((amount - 0.42) / max(fwidth(amount), 0.01) + 0.5, 0.0, 1.0);
 
   // Lighter where it is open above and darker where it is open below.
@@ -1740,7 +2363,9 @@ void main() {
   vec2 far = vec2(0.0, 5.0 * unit / GRID_SIZE.y);
   float top = 0.40 * (1.0 - texture(stones, position - near).r) + 0.28 * (1.0 - texture(stones, position - far).r);
   float bottom = 0.34 * (1.0 - texture(stones, position + near).r) + 0.30 * (1.0 - texture(stones, position + far).r);
-  vec3 color = texture(stoneSurface, position).rgb * (1.0 + 1.1 * top) * (1.0 - bottom);
+  float shade = (1.0 + 1.1 * top) * (1.0 - bottom);
+  vec3 color = texture(stoneSurface, position).rgb * shade;
+  if (here.g > 0.01) color = mix(color, getWood(position, here.b, shade), smoothstep(0.35, 0.65, here.g));
   result = vec4(color, coverage);
 }`;
 
@@ -1785,7 +2410,9 @@ void main() {
   vec2 surface = texture(waves, vec2(p.x / float(textureSize(waves, 0).x), 0.5)).rg;
 
   // Waves move only the surface and are weaker in shallow puddles.
-  float wave = surface.r * smoothstep(0.0, 14.0, pool.g) * (1.0 - smoothstep(3.0, 12.0, pool.r));
+  vec4 here = texture(amounts, cell / GRID_SIZE);
+  float wave = surface.r * smoothstep(0.0, 14.0, pool.g) * (1.0 - smoothstep(3.0, 12.0, pool.r)) *
+    (1.0 - min(here.a * 1.5, 1.0)); // Lava is too thick for waves.
   float depth = max(pool.r + wave, 0.0);
   int id = getLiquid(ivec2(cell));
   vec3 color = mix(surfaceColors[id], deepColors[id], 1.0 - exp(-depth / 58.0));
@@ -1809,18 +2436,18 @@ void main() {
   color = color * (1.0 - 0.85 * strength) + glow * 1.35;
 
   // Falling water is darker in the middle, with bright edges and moving streaks.
-  vec3 here = texture(amounts, cell / GRID_SIZE).rgb;
   vec3 moved = texture(amounts, (cell + vec2(0.0, wave * unit)) / GRID_SIZE).rgb;
-  float falling = clamp(1.0 - getStill(moved.b > 0.3 ? here : moved) * 1.6, 0.0, 1.0);
+  float falling = clamp(1.0 - getStill(moved.b > 0.3 ? here.rgb : moved) * 1.6, 0.0, 1.0);
   float streaks = sin(p.x * 0.9 + 2.2 * sin(p.y * 0.045 - time * 7.0 + p.x * 0.3)) *
     sin(p.y * 0.09 - time * 11.0 + p.x * 0.7);
-  color *= 1.0 + falling * (0.26 * getEdge(getDrops(here)) + 0.09 * streaks - 0.14);
+  color *= 1.0 + falling * (0.26 * getEdge(getDrops(here.rgb)) + 0.09 * streaks - 0.14);
   result = vec4(color, wave * unit / ${WAVE_RANGE}.0 + 0.5);
 }`;
 
 // Step 4: the screen, pixel by pixel.
 // There is one version for every combination, so nothing is calculated without need.
-const getScreenShader = (hasLiquid, hasStone, isSmall) => `${SHADER_START}
+// "hasHeat" stands for lava, fire, steam and smoke.
+const getScreenShader = (hasLiquid, hasStone, hasHeat, isSmall) => `${SHADER_START}
 uniform sampler2D grid;
 uniform sampler2D amounts; // From steps 1 and 2.
 uniform sampler2D liquids; // From step 3.
@@ -1831,12 +2458,18 @@ uniform float canvasHeight;
 uniform vec3 backgroundTop;
 uniform vec3 backgroundBottom;
 uniform sampler2D stonePicture;
+uniform sampler2D noise;
+uniform sampler2D pools;
+uniform sampler2D airPicture; // Fire, steam and smoke.
+uniform float unit;
+uniform float time;
+uniform bool hasPuffs;
 out vec4 result;
 
 // Color and coverage of a pixel of the grid image. Marks of liquid and stone are not
 // drawn here.
 vec4 getGrain(vec4 grain) {
-  bool isMark = grain.a < 0.02 || abs(grain.a * 255.0 - ${(STONE + STONE_BELOW_SAND) / 2}) < 0.9;
+  bool isMark = grain.a < 0.02 || abs(grain.a * 255.0 - ${(STONE + WOOD_BELOW_SAND) / 2}) < 1.9;
   return isMark ? vec4(0.0) : vec4(grain.rgb * grain.a, grain.a);
 }
 
@@ -1853,11 +2486,14 @@ vec4 getGrains(vec2 cell) {
 }
 
 // Returns the color of the liquid, and in alpha how much it covers.
+vec4 around; // The amounts at this pixel, also used for lava.
+
 vec4 getLiquid(vec2 cell) {
   vec2 position = cell / GRID_SIZE;
   vec4 liquid = texture(liquids, position);
   float wave = (liquid.a - 0.5) * ${WAVE_RANGE}.0;
-  vec3 here = texture(amounts, position).rgb;
+  around = texture(amounts, position);
+  vec3 here = around.rgb;
   vec3 moved = here;
   if (abs(wave) > 0.2) { // There are no waves deep below the surface.
     moved = texture(amounts, position + vec2(0.0, wave / GRID_SIZE.y)).rgb;
@@ -1874,6 +2510,31 @@ vec4 getLiquid(vec2 cell) {
   return vec4(liquid.rgb, coverage * (1.0 - falling * (0.30 - 0.18 * getEdge(drops))));
 }
 
+// Lava: a bright core below dark plates of crust, which drift and change slowly.
+vec3 getLava(vec2 cell, vec2 position, vec4 amounts) {
+  vec2 p = cell / unit;
+  float still = clamp(amounts.r * 1.3, 0.0, 1.0);
+  float depth = max(texture(pools, cell / ${LIGHT_SCALE}.0 / vec2(textureSize(pools, 0))).r / unit, 0.0);
+
+  vec2 drift = texture(noise, p / 210.0 + vec2(time * 0.0050, -time * 0.0032)).rg - 0.5;
+  vec4 plates = texture(noise, p / vec2(150.0, 104.0) + drift * 0.55 + vec2(time * 0.0022, 0.0));
+  vec4 cloud = texture(noise, p / 88.0 - drift * 0.4 + vec2(-time * 0.0060, time * 0.0045));
+
+  // Most of the crust is near the surface. It opens and closes as the clouds move on.
+  float cover = cloud.r * 0.62 + plates.g * 0.38 + 0.13 * exp(-depth / 9.0) - 0.05 * smoothstep(20.0, 70.0, depth);
+  float crust = smoothstep(0.44, 0.60, cover) * smoothstep(0.03, 0.30, plates.b);
+  // In a falling stream, streaks move down instead of drifting plates.
+  float streaks = still > 0.99 ? 0.5 : texture(noise, vec2(p.x / 46.0, (p.y - time * 95.0) / 240.0)).r;
+  crust = mix(0.75 * smoothstep(0.52, 0.66, streaks), crust, still);
+  float heat = 0.62 + 0.75 * (mix(streaks, cloud.g, still) - 0.5) + 0.22 * smoothstep(0.0, 26.0, depth) +
+    0.10 * (1.0 - still);
+  vec3 core = mix(vec3(0.93, 0.27, 0.03), vec3(1.0, 0.55, 0.08), smoothstep(0.35, 0.68, heat));
+  core = mix(core, vec3(1.0, 0.84, 0.36), smoothstep(0.68, 1.02, heat));
+  vec3 dark = mix(vec3(0.20, 0.045, 0.03), vec3(0.42, 0.09, 0.025), cloud.g + 0.35 * (plates.r - 0.5));
+  // Plates glow a little at their edges, where they are thin.
+  return mix(core, dark, crust * 0.90);
+}
+
 void main() {
   vec2 pixel = vec2(gl_FragCoord.x, canvasHeight - gl_FragCoord.y);
   vec2 cell = (pixel - view.xy) * cellsPerPixel;
@@ -1885,8 +2546,18 @@ void main() {
     vec4 here = texelFetch(grid, ivec2(cell), 0);
     grain = ${isSmall ? "getGrains(cell)" : "getGrain(here)"};
     ${hasLiquid ? "liquid = getLiquid(cell);" : ""}
+    ${hasLiquid && hasHeat ? `float lava = around.a / max(around.r + around.g, 0.01);
+    if (liquid.a > 0.0 && lava > 0.02) {
+      lava = smoothstep(0.42, 0.58, lava);
+      vec3 molten = getLava(cell, cell / GRID_SIZE, around);
+      // Dark at the rim, where it cools down first.
+      float rim = smoothstep(0.45, 0.85, getStill(around.rgb) + getDrops(around.rgb));
+      liquid.rgb = mix(liquid.rgb, molten * (0.62 + 0.38 * rim), lava);
+      liquid.a = mix(liquid.a, min(liquid.a * 1.5, 1.0), lava);
+    }` : ""}
     ${hasStone ? `stone = texture(stonePicture, cell / GRID_SIZE);
-    if (abs(here.a * 255.0 - ${STONE_BELOW_SAND}.0) < 0.5) stone.a = 1.0;` : ""}
+    if (abs(here.a * 255.0 - ${STONE_BELOW_SAND}.0) < 0.5 ||
+      abs(here.a * 255.0 - ${WOOD_BELOW_SAND}.0) < 0.5) stone.a = 1.0;` : ""}
   }
 
   // Background and glow also fill the space around the picture. They are only
@@ -1900,6 +2571,10 @@ void main() {
     color = mix(color, stone.rgb + glow * (1.5 * stone.rgb + 0.10), stone.a);
   }
   color = color * (1.0 - grain.a) + grain.rgb;
+  ${hasHeat ? `if (hasPuffs) {
+    vec4 puffs = textureLod(airPicture, cell / GRID_SIZE, 0.0);
+    color = color * (1.0 - puffs.a) + puffs.rgb;
+  }` : ""}
 
   // A little noise hides the steps between similar dark colors.
   float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -1924,7 +2599,9 @@ in vec3 bubble; // Position and size in cells.
 uniform vec4 view;
 uniform vec2 canvasSize;
 uniform vec2 gridSize;
+out float size;
 void main() {
+  size = bubble.z;
   vec2 pixel = view.xy + bubble.xy / gridSize * view.zw;
   gl_Position = vec4(pixel / canvasSize * vec2(2, -2) + vec2(-1, 1), 0.0, 1.0);
   gl_PointSize = max(bubble.z * view.z / gridSize.x, 3.0) + 2.0;
@@ -1941,6 +2618,90 @@ void main() {
   float shine = 1.0 - smoothstep(0.1, 0.35, length(p - vec2(-0.35, -0.4)));
   float alpha = inside * (0.10 + 0.40 * ring + 0.45 * shine);
   result = vec4(vec3(0.80, 0.97, 1.0) * alpha, alpha);
+}`;
+
+// Sparks are small, bright points. Their size stands for their brightness.
+const SPARKS = `${SHADER_START}
+in float size;
+uniform float unit;
+out vec4 result;
+void main() {
+  float distance = length(gl_PointCoord * 2.0 - 1.0);
+  float shine = clamp(size / unit, 0.0, 1.0) * (1.0 - smoothstep(0.25, 1.0, distance));
+  result = vec4(mix(vec3(1.0, 0.36, 0.06), vec3(1.0, 0.82, 0.45), shine) * shine, shine * 0.5);
+}`;
+
+// Fire, steam and smoke: every puff is a soft spot. Where many overlap, they add up to
+// one shape. The last step turns the result into flames and clouds.
+const PUFF_CORNERS = `#version 300 es
+in vec4 puff; // Position, radius in cells and strength.
+in float kind;
+flat out vec3 color;
+flat out float shift;
+void main() {
+  shift = float(gl_VertexID) * 0.618;
+  gl_Position = vec4(puff.xy / vec2(${WIDTH}, ${HEIGHT}) * 2.0 - 1.0, 0.0, 1.0);
+  gl_PointSize = puff.z; // The target has half the size of the grid.
+  color = puff.w * vec3(kind == ${FIRE}.0, kind == ${findMaterial("Steam")}.0, kind == ${findMaterial("Smoke")}.0);
+}`;
+
+const PUFFS = `${SHADER_START}
+flat in vec3 color;
+flat in float shift; // Every puff has different noise, so it does not add up to a pattern.
+out vec4 result;
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  // Flames are tall, narrow and pointed. The target is upside down, so y grows upward.
+  if (color.r > 0.0) p.x *= 1.7 + 1.1 * p.y;
+  float inside = max(1.0 - dot(p, p), 0.0);
+  // A little noise hides the steps between the few levels of such faint colors.
+  float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + shift);
+  result = vec4(color * inside * inside + (noise - 0.5) / 255.0 * sign(color), 1.0);
+}`;
+
+// Turns the puffs into flames and clouds. This picture is as large as the grid, which is
+// enough for such soft shapes and much faster than doing it for every pixel of the screen.
+const AIR_PICTURE = `${SHADER_START}
+uniform sampler2D air; // Red is fire, green is steam, blue is smoke.
+uniform sampler2D light;
+uniform sampler2D noise;
+uniform float unit;
+uniform float time;
+out vec4 result;
+
+// Puts a color on top of what is already there.
+void add(vec3 color, float alpha) {
+  result = result * (1.0 - alpha) + vec4(color * alpha, alpha);
+}
+
+void main() {
+  vec2 cell = gl_FragCoord.xy;
+  vec2 p = cell / unit;
+  vec2 position = cell / GRID_SIZE;
+  vec2 sway = texture(noise, vec2(p.x, p.y + time * 30.0) / 90.0).rg - 0.5;
+  vec3 puffs = texture(air, position).rgb;
+  vec3 swaying = texture(air, position + sway * 8.0 * unit / GRID_SIZE).rgb;
+  vec3 glow = texture(light, (cell / ${LIGHT_SCALE}.0 + ${LIGHT_MARGIN}.0) / LIGHT_SIZE).rgb;
+
+  // Steam and smoke are lit by what glows close by.
+  result = vec4(0.0);
+  vec2 soft = 0.5 * (puffs.gb + swaying.gb);
+  add(vec3(0.105, 0.105, 0.125) + 0.55 * glow, 0.34 * (1.0 - exp(-1.5 * soft.y)));
+  add(vec3(0.60, 0.67, 0.72) + 0.40 * glow, 0.58 * (1.0 - exp(-1.5 * soft.x)));
+
+  // Tall patterns that rise through the fire cut it into tongues.
+  float tongues = texture(noise, vec2(p.x / 60.0, (p.y + time * 62.0) / 190.0) + sway * 0.12).r;
+  float licks = texture(noise, vec2(p.x / 31.0 + 0.4, (p.y + time * 88.0) / 105.0)).g;
+  float shape = smoothstep(0.22, 0.78, 0.62 * tongues + 0.38 * licks);
+  float heat = (0.25 * puffs.r + 0.75 * swaying.r) * (0.22 + 1.15 * shape);
+  float flame = smoothstep(0.02, 0.36, heat);
+  vec3 fire = mix(vec3(0.80, 0.13, 0.02), vec3(1.0, 0.42, 0.05), smoothstep(0.06, 0.36, heat));
+  fire = mix(fire, vec3(1.0, 0.80, 0.36), 0.92 * smoothstep(0.30, 0.95, heat));
+  add(fire, flame * 0.86);
+  result.rgb += fire * 0.10 * flame;
+
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  result += (dither - 0.5) / 255.0 * step(0.002, result.a);
 }`;
 
 // --- Rendering: graphics card ----------------------------------------------
@@ -1973,15 +2734,15 @@ function createProgram(vertexSource, fragmentSource) {
   return { program, uniforms };
 }
 
-function createTexture(unit, format, width, height, filter) {
+function createTexture(unit, format, width, height, filter, wrap = gl.CLAMP_TO_EDGE) {
   const texture = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0 + unit);
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
   return texture;
 }
 
@@ -1994,7 +2755,8 @@ function createTarget(texture) {
 
 // Every texture keeps its own unit, so nothing has to be bound again later.
 const UNITS = { grid: 0, rows: 1, amounts: 2, liquids: 3, light: 4, pools: 5, waves: 6,
-  stoneRows: 7, stones: 8, stoneSurface: 9, stonePicture: 10 };
+  stoneRows: 7, stones: 8, stoneSurface: 9, stonePicture: 10, woodSurface: 11, noise: 12, air: 13,
+  airPicture: 14 };
 const halfWidth = Math.ceil(WIDTH / 2);
 const halfHeight = Math.ceil(HEIGHT / 2);
 
@@ -2010,13 +2772,14 @@ function setTextures(program, uniforms) {
 }
 
 // Returns the version of the last step that fits the current picture.
-function getScreen(liquid, stone) {
+function getScreen(liquid, stone, heat) {
   const isSmall = view.scale < 1;
-  const key = `${liquid} ${stone} ${isSmall}`;
+  const key = `${liquid} ${stone} ${heat} ${isSmall}`;
   let screen = renderer.screens.get(key);
   if (!screen) {
-    screen = createProgram(FULL_TARGET, getScreenShader(liquid, stone, isSmall));
+    screen = createProgram(FULL_TARGET, getScreenShader(liquid, stone, heat, isSmall));
     setTextures(screen.program, screen.uniforms);
+    gl.uniform1f(screen.uniforms.unit ?? null, UNIT);
     gl.uniform3fv(screen.uniforms.backgroundTop, toShader([[13, 14, 24]]));
     gl.uniform3fv(screen.uniforms.backgroundBottom, toShader([[6, 6, 12]]));
     renderer.screens.set(key, screen);
@@ -2033,10 +2796,16 @@ function createRenderer() {
   const amounts = createTexture(UNITS.amounts, gl.RGBA8, halfWidth, halfHeight, gl.LINEAR);
   const liquids = createTexture(UNITS.liquids, gl.RGBA8, halfWidth, halfHeight, gl.LINEAR);
 
-  const stoneRows = createTexture(UNITS.stoneRows, gl.RG8, WIDTH, HEIGHT, gl.NEAREST);
-  const stones = createTexture(UNITS.stones, gl.R8, WIDTH, HEIGHT, gl.LINEAR);
+  const stoneRows = createTexture(UNITS.stoneRows, gl.RGBA8, WIDTH, HEIGHT, gl.NEAREST);
+  const stones = createTexture(UNITS.stones, gl.RGBA8, WIDTH, HEIGHT, gl.LINEAR);
   const surface = createTexture(UNITS.stoneSurface, gl.RGBA8, WIDTH * STONE_DETAIL,
     HEIGHT * STONE_DETAIL, gl.LINEAR);
+  // Wood with an upright grain reads its surface sideways, which can reach over the edge.
+  const woodSurface = createTexture(UNITS.woodSurface, gl.RGBA8, WIDTH * STONE_DETAIL,
+    HEIGHT * STONE_DETAIL, gl.LINEAR, gl.MIRRORED_REPEAT);
+  const noise = createTexture(UNITS.noise, gl.RGBA8, NOISE_SIZE, NOISE_SIZE, gl.LINEAR, gl.REPEAT);
+  const air = createTexture(UNITS.air, gl.RGBA8, halfWidth, halfHeight, gl.LINEAR);
+  const airPicture = createTexture(UNITS.airPicture, gl.RGBA8, WIDTH, HEIGHT, gl.LINEAR);
   const picture = createTexture(UNITS.stonePicture, gl.RGBA8, WIDTH * STONE_DETAIL,
     HEIGHT * STONE_DETAIL, gl.LINEAR);
 
@@ -2048,6 +2817,8 @@ function createRenderer() {
       stoneRows: createTarget(stoneRows),
       stones: createTarget(stones),
       stonePicture: createTarget(picture),
+      air: createTarget(air),
+      airPicture: createTarget(airPicture),
     },
     stoneRows: createProgram(FULL_TARGET, STONE_ROWS),
     stoneColumns: createProgram(FULL_TARGET, STONE_COLUMNS),
@@ -2058,6 +2829,11 @@ function createRenderer() {
     screens: new Map(), // Versions of the last step, see getScreen().
     outline: createProgram(FULL_TARGET, OUTLINE),
     bubbles: createProgram(BUBBLE_CORNERS, BUBBLES),
+    sparks: createProgram(BUBBLE_CORNERS, SPARKS),
+    puffs: createProgram(PUFF_CORNERS, PUFFS),
+    airPicture: createProgram(FULL_TARGET, AIR_PICTURE),
+    puffShape: gl.createVertexArray(),
+    puffBuffer: gl.createBuffer(),
     emptyShape: gl.createVertexArray(),
     bubbleShape: gl.createVertexArray(),
     bubbleBuffer: gl.createBuffer(),
@@ -2066,7 +2842,7 @@ function createRenderer() {
   // Values that never change.
   for (const { program, uniforms } of [
     renderer.blurRows, renderer.blurColumns, renderer.liquids,
-    renderer.stoneRows, renderer.stoneColumns, renderer.stonePicture]) {
+    renderer.stoneRows, renderer.stoneColumns, renderer.stonePicture, renderer.airPicture]) {
     setTextures(program, uniforms);
     if (uniforms.unit) gl.uniform1f(uniforms.unit, UNIT);
   }
@@ -2076,30 +2852,52 @@ function createRenderer() {
   gl.uniform3fv(renderer.liquids.uniforms.deepColors, getColors(1));
   // Prepare the usual versions now, so nothing stutters later.
   updateView();
-  for (const liquid of [false, true]) for (const stone of [false, true]) getScreen(liquid, stone);
-  gl.useProgram(renderer.bubbles.program);
-  gl.uniform2f(renderer.bubbles.uniforms.gridSize, WIDTH, HEIGHT);
+  for (const liquid of [false, true]) {
+    for (const stone of [false, true]) for (const heat of [false, true]) getScreen(liquid, stone, heat);
+  }
+  for (const { program, uniforms } of [renderer.bubbles, renderer.sparks]) {
+    gl.useProgram(program);
+    gl.uniform2f(uniforms.gridSize, WIDTH, HEIGHT);
+    if (uniforms.unit) gl.uniform1f(uniforms.unit, UNIT);
+  }
 
-  // The surface of the stone is drawn here once and never again.
-  const surfaceProgram = createProgram(FULL_TARGET, STONE_SURFACE);
-  const [darkStone, brightStone] = MATERIALS.find((material) => material.stone).colors;
-  gl.useProgram(surfaceProgram.program);
-  gl.uniform3fv(surfaceProgram.uniforms.darkStone, toShader([darkStone]));
-  gl.uniform3fv(surfaceProgram.uniforms.brightStone, toShader([brightStone]));
-  gl.uniform1f(surfaceProgram.uniforms.unit, UNIT);
-  gl.bindVertexArray(renderer.emptyShape);
-  runProgram(surfaceProgram, createTarget(surface), WIDTH * STONE_DETAIL, HEIGHT * STONE_DETAIL);
-  gl.deleteProgram(surfaceProgram.program);
+  // The surfaces of stone and wood and the noise are drawn here once and never again.
+  const drawOnce = (shader, texture, width, height, [dark, bright]) => {
+    const { program, uniforms } = createProgram(FULL_TARGET, shader);
+    gl.useProgram(program);
+    gl.uniform3fv(uniforms.darkStone ?? uniforms.darkWood ?? null, toShader([dark]));
+    gl.uniform3fv(uniforms.brightStone ?? uniforms.brightWood ?? null, toShader([bright]));
+    gl.uniform1f(uniforms.unit ?? null, UNIT);
+    gl.bindVertexArray(renderer.emptyShape);
+    runProgram({ program, uniforms }, createTarget(texture), width, height);
+    gl.deleteProgram(program);
+  };
+  const { colors: stoneColors } = MATERIALS.find((material) => material.stone);
+  const { colors: woodColors } = MATERIALS.find((material) => material.wood);
+  drawOnce(STONE_SURFACE, surface, WIDTH * STONE_DETAIL, HEIGHT * STONE_DETAIL, stoneColors);
+  drawOnce(WOOD_SURFACE, woodSurface, WIDTH * STONE_DETAIL, HEIGHT * STONE_DETAIL, woodColors);
+  drawOnce(MOVING_NOISE, noise, NOISE_SIZE, NOISE_SIZE, [[0, 0, 0], [0, 0, 0]]);
+
+  gl.bindVertexArray(renderer.puffShape);
+  gl.bindBuffer(gl.ARRAY_BUFFER, renderer.puffBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, puffData.byteLength, gl.DYNAMIC_DRAW);
+  for (const [name, size, offset] of [["puff", 4, 0], ["kind", 1, 16]]) {
+    const attribute = gl.getAttribLocation(renderer.puffs.program, name);
+    gl.enableVertexAttribArray(attribute);
+    gl.vertexAttribPointer(attribute, size, gl.FLOAT, false, 20, offset);
+  }
 
   gl.bindVertexArray(renderer.bubbleShape);
   gl.bindBuffer(gl.ARRAY_BUFFER, renderer.bubbleBuffer);
   gl.bufferData(gl.ARRAY_BUFFER, bubbleData.byteLength, gl.DYNAMIC_DRAW);
+  // Bubbles and sparks share this shape, so "bubble" has the same position in both programs.
   const position = gl.getAttribLocation(renderer.bubbles.program, "bubble");
   gl.enableVertexAttribArray(position);
   gl.vertexAttribPointer(position, 3, gl.FLOAT, false, 0, 0);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   uploadGrid(0, 0, WIDTH, HEIGHT);
+  stoneStep = 0;
   reshaped.fill(1);
   restoned.fill(1);
 }
@@ -2175,17 +2973,14 @@ function drawScreen() {
     runProgram(renderer.liquids, targets.liquids, halfWidth, halfHeight);
   }
 
-  if (hasStone) {
-    runOnChunks(renderer.stoneRows, targets.stoneRows, restoned, 0, 1, 1);
-    runOnChunks(renderer.stoneColumns, targets.stones, restoned, 1, 1, 1);
-    const cells = 1 / STONE_DETAIL;
-    runOnChunks(renderer.stonePicture, targets.stonePicture, restoned, 2, cells, cells);
-    restoned.fill(0);
-  }
+  if (hasStone) updateStone();
 
-  const screenProgram = getScreen(hasLiquid, hasStone);
+  const hasHeat = hasLava || puffCount > 0;
+  if (puffCount > 0) drawPuffs();
+  const screenProgram = getScreen(hasLiquid, hasStone, hasHeat);
   const { uniforms } = screenProgram;
   gl.useProgram(screenProgram.program);
+  if (hasHeat) gl.uniform1i(uniforms.hasPuffs, puffCount > 0 ? 1 : 0);
   gl.uniform2f(uniforms.view, view.x, view.y);
   gl.uniform2f(uniforms.cellsPerPixel, WIDTH / view.width, HEIGHT / view.height);
   gl.uniform1f(uniforms.canvasHeight, canvas.height);
@@ -2194,7 +2989,34 @@ function drawScreen() {
   const hasOutline = cursor !== null && (!isIdle || drawingPointer !== null) &&
     isInside(Math.floor(cursor.x), Math.floor(cursor.y));
   if (hasOutline) drawOutline();
-  if (bubbles.length > 0) drawBubbles();
+  if (bubbles.length > 0) drawBubbles(renderer.bubbles, bubbles);
+  if (sparks.length > 0) drawBubbles(renderer.sparks, sparks);
+}
+
+// Brings the picture of stone and wood up to date. Normally this happens at once. If very
+// much has changed, for example in a big fire, its three steps are spread over three frames.
+const MAX_STONE_CHUNKS = 160;
+const stoneMarks = new Uint8Array(CHUNKS_X * CHUNKS_Y); // What is being drawn right now.
+let stoneStep = 0;
+
+function updateStone() {
+  const { targets } = renderer;
+  let isSpread = true;
+  if (stoneStep === 0) {
+    let count = 0;
+    for (const mark of restoned) if (mark !== 0) count++;
+    if (count === 0) return;
+    stoneMarks.set(restoned);
+    restoned.fill(0);
+    isSpread = count > MAX_STONE_CHUNKS;
+  }
+  do {
+    const cells = 1 / STONE_DETAIL;
+    if (stoneStep === 0) runOnChunks(renderer.stoneRows, targets.stoneRows, stoneMarks, 0, 1, 1);
+    if (stoneStep === 1) runOnChunks(renderer.stoneColumns, targets.stones, stoneMarks, 1, 1, 1);
+    if (stoneStep === 2) runOnChunks(renderer.stonePicture, targets.stonePicture, stoneMarks, 2, cells, cells);
+    stoneStep = (stoneStep + 1) % 3;
+  } while (!isSpread && stoneStep !== 0);
 }
 
 // Draws only the square around the circle, not the whole screen.
@@ -2217,18 +3039,20 @@ function drawOutline() {
 // Runs a program only on the marked chunks. "reach" is how many chunks further up and
 // down it is affected by a change. A target may be smaller than the grid: one of its pixels
 // stands for "cellsX" by "cellsY" cells.
-function runOnChunks({ program }, target, marks, reach, cellsX, cellsY) {
+function runOnChunks({ program, uniforms }, target, marks, reach, cellsX, cellsY) {
   const width = CHUNK_SIZE / cellsX;
   const height = CHUNK_SIZE / cellsY;
   const isNeeded = (x, y) => {
     for (let row = Math.max(y - reach, 0); row <= Math.min(y + reach, CHUNKS_Y - 1); row++) {
-      if (marks[row * CHUNKS_X + x] !== 0) return true;
+      const mark = marks[row * CHUNKS_X + x];
+      if (mark === 1 || (mark !== 0 && row === y)) return true;
     }
     return false;
   };
   gl.bindFramebuffer(gl.FRAMEBUFFER, target);
   gl.viewport(0, 0, Math.ceil(WIDTH / cellsX), Math.ceil(HEIGHT / cellsY));
   gl.useProgram(program);
+  if (uniforms.time) gl.uniform1f(uniforms.time, effectTime);
   gl.enable(gl.SCISSOR_TEST);
   for (let y = 0; y < CHUNKS_Y; y++) {
     for (let x = 0; x < CHUNKS_X; x++) {
@@ -2244,9 +3068,59 @@ function runOnChunks({ program }, target, marks, reach, cellsX, cellsY) {
   gl.disable(gl.SCISSOR_TEST);
 }
 
-function drawBubbles() {
-  const { program, uniforms } = renderer.bubbles;
-  bubbles.forEach(({ x, y, size }, i) => bubbleData.set([x, y, size], i * 3));
+// Draws all puffs into a small picture, and from that the picture of flames and clouds.
+const puffData = new Float32Array(MAX_PUFFS * 5);
+
+function drawPuffs() {
+  let left = WIDTH;
+  let right = 0;
+  let top = HEIGHT;
+  let bottom = 0;
+  for (let i = 0; i < puffCount; i++) {
+    const { size, strength } = MATERIALS[puffKind[i]].air;
+    const age = puffAge[i];
+    // Fades in quickly and out slowly, so nothing pops up or disappears suddenly.
+    const visible = Math.min(age * 7, 1) * (1 - age) ** 1.2;
+    // Below water there are only bubbles.
+    const isWet = IS_LIQUID[cells[(puffY[i] | 0) * WIDTH + (puffX[i] | 0)]] !== 0;
+    puffData[i * 5] = puffX[i];
+    puffData[i * 5 + 1] = puffY[i];
+    puffData[i * 5 + 2] = mix(size[0], size[1], age) * UNIT;
+    puffData[i * 5 + 3] = isWet ? 0 : visible * strength;
+    puffData[i * 5 + 4] = puffKind[i];
+    left = Math.min(left, puffX[i]);
+    right = Math.max(right, puffX[i]);
+    top = Math.min(top, puffY[i]);
+    bottom = Math.max(bottom, puffY[i]);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, renderer.targets.air);
+  gl.viewport(0, 0, halfWidth, halfHeight);
+  gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(renderer.puffs.program);
+  gl.bindVertexArray(renderer.puffShape);
+  gl.bindBuffer(gl.ARRAY_BUFFER, renderer.puffBuffer);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, puffData, 0, puffCount * 5);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.drawArrays(gl.POINTS, 0, puffCount);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.disable(gl.BLEND);
+  gl.bindVertexArray(renderer.emptyShape);
+
+  // Only the area with puffs, and a little more for their size.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, renderer.targets.airPicture);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const margin = 24 * UNIT;
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(left - margin, top - margin, right - left + 2 * margin, bottom - top + 2 * margin);
+  runProgram(renderer.airPicture, renderer.targets.airPicture, WIDTH, HEIGHT);
+  gl.disable(gl.SCISSOR_TEST);
+}
+
+function drawBubbles({ program, uniforms }, list) {
+  list.forEach(({ x, y, size }, i) => bubbleData.set([x, y, size], i * 3));
   gl.useProgram(program);
   gl.uniform4f(uniforms.view, view.x, view.y, view.width, view.height);
   gl.uniform2f(uniforms.canvasSize, canvas.width, canvas.height);
@@ -2254,7 +3128,7 @@ function drawBubbles() {
   gl.bindBuffer(gl.ARRAY_BUFFER, renderer.bubbleBuffer);
   gl.bufferSubData(gl.ARRAY_BUFFER, 0, bubbleData);
   gl.enable(gl.BLEND);
-  gl.drawArrays(gl.POINTS, 0, bubbles.length);
+  gl.drawArrays(gl.POINTS, 0, list.length);
   gl.disable(gl.BLEND);
 }
 
@@ -2270,7 +3144,8 @@ let cursor = null; // { x, y } in cells while the pointer is over the canvas.
 let drawingPointer = null; // Id of the pointer that is drawing.
 
 // Scatters particles around random points on a line, denser near its center.
-// They never replace anything heavier, so pouring sand cannot destroy a wall.
+// They never replace anything heavier, so pouring sand cannot destroy a wall. Puffs react
+// with what is already there.
 function sprayLine(id, size, x1, y1, x2, y2, count, colorPhase) {
   for (let i = randomRound(count); i > 0; i--) {
     const position = Math.random();
@@ -2278,11 +3153,44 @@ function sprayLine(id, size, x1, y1, x2, y2, count, colorPhase) {
     const distance = (size / 2) * Math.random();
     const x = Math.floor(mix(x1, x2, position) + Math.cos(angle) * distance);
     const y = Math.floor(mix(y1, y2, position) + Math.sin(angle) * distance);
+    if (MATERIALS[id].air) {
+      if (!touchCell(id, x, y) && isOpenForPuffs(x, y)) addPuff(id, x, y);
+      continue;
+    }
     if (!canEnter(DENSITY[id], x, y)) continue;
     setCell(x, y, id, colorPhase);
     velocityX[y * WIDTH + x] = randomSpread() * 0.15 * UNIT;
     velocityY[y * WIDTH + x] = (1.6 + Math.random() * 0.6) * UNIT;
   }
+}
+
+// The grain of wood follows the brush: along the beam, no matter how it was drawn. The
+// direction is an average, so small movements of the hand do not change it.
+let strokeIsUpright = false;
+let strokeX = 0;
+let strokeY = 0;
+let strokeStart = []; // Cells that were drawn before the direction was clear.
+
+function startStroke() {
+  strokeIsUpright = false;
+  strokeX = 0;
+  strokeY = 0;
+  strokeStart = [];
+}
+
+function followStroke(dx, dy) {
+  const keep = 0.98 ** (Math.hypot(dx, dy) / UNIT);
+  strokeX = strokeX * keep + Math.abs(dx);
+  strokeY = strokeY * keep + Math.abs(dy);
+  if (strokeX + strokeY < 3 * UNIT) return;
+  if (strokeY > strokeX * 1.4) strokeIsUpright = true;
+  if (strokeX > strokeY * 1.4) strokeIsUpright = false;
+  for (const index of strokeStart) {
+    if (IS_WOOD[cells[index]] === 0) continue;
+    colorIndex[index] = (colorIndex[index] & ~1) | (strokeIsUpright ? 1 : 0);
+    redrawCell(index);
+  }
+  strokeStart = [];
 }
 
 // Fills a circle and replaces everything in it.
@@ -2300,17 +3208,27 @@ function fillCircle(centerX, centerY) {
       // Leave matching cells alone, so they keep their shade.
       if (isInside(x, y) && cells[y * WIDTH + x] !== selectedMaterial) {
         setCell(x, y, selectedMaterial, pourPhase);
+        if (IS_WOOD[selectedMaterial] !== 0) {
+          colorIndex[y * WIDTH + x] = selectedMaterial * COLORS_PER_ROW + (strokeIsUpright ? 1 : 0);
+          if (strokeX + strokeY < 3 * UNIT) strokeStart.push(y * WIDTH + x);
+        }
       }
     }
+  }
+  if (selectedMaterial !== EMPTY) return;
+  for (let i = puffCount - 1; i >= 0; i--) {
+    if (Math.hypot(puffX[i] - centerX, puffY[i] - centerY) < radius) removePuff(i);
   }
 }
 
 // Draws along a line, so fast mouse moves leave no gaps.
 function drawLine(x1, y1, x2, y2) {
   const length = Math.hypot(x2 - x1, y2 - y1);
-  const { spray } = MATERIALS[selectedMaterial];
+  const { spray, air } = MATERIALS[selectedMaterial];
+  followStroke(x2 - x1, y2 - y1);
   if (spray) {
     let count = length * brushSize * 0.12 * spray;
+    if (air) count /= UNIT_AREA; // The number of puffs does not depend on the grid.
     if (IS_LIQUID[selectedMaterial] !== 0) {
       // Spread a limited amount along the line, no matter how fast the mouse is.
       count = Math.min(count, liquidLeft);
@@ -2327,9 +3245,9 @@ function drawLine(x1, y1, x2, y2) {
 
 // Called once per step while the pointer is down, even if it does not move.
 function pour() {
-  const { spray } = MATERIALS[selectedMaterial];
+  const { spray, air } = MATERIALS[selectedMaterial];
   const { x, y } = cursor;
-  const amount = brushSize * UNIT * spray;
+  const amount = (brushSize * UNIT * spray) / (air ? UNIT_AREA : 1);
   liquidLeft = amount * 1.5;
   if (spray) sprayLine(selectedMaterial, brushSize, x, y, x, y, amount, pourPhase);
   else fillCircle(x, y);
@@ -2352,6 +3270,7 @@ canvas.addEventListener("pointerdown", (event) => {
   canvas.setPointerCapture(event.pointerId); // Keep tracking outside the canvas.
   drawingPointer = event.pointerId;
   cursor = pointerToCell(event);
+  startStroke();
   pour();
 });
 
@@ -2441,7 +3360,7 @@ function addPaletteButton(index) {
 }
 
 // The eraser is first in the list, but its button goes last.
-for (let id = 1; id < MATERIALS.length; id++) addMaterialButton(id);
+for (let id = 1; id < MATERIALS.length; id++) if (!MATERIALS[id].hidden) addMaterialButton(id);
 addMaterialButton(EMPTY);
 for (let index = 0; index < PALETTES.length; index++) addPaletteButton(index);
 

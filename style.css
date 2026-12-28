@@ -178,6 +178,26 @@ button[hidden] {
   font-variant-numeric: tabular-nums;
 }
 
+/* Without the two labels, everything still fits in one row on a laptop. */
+@media (max-width: 1500px) {
+  .palette-name,
+  .brush-label {
+    display: none;
+  }
+
+  #materials button {
+    padding: 0 8px;
+  }
+
+  .brush + .group button {
+    padding: 0 8px;
+  }
+
+  .brush + .group .pause {
+    width: 68px;
+  }
+}
+
 @media (max-width: 480px) {
   .toolbar {
     width: 100%;
@@ -188,9 +208,15 @@ button[hidden] {
     width: 100%;
   }
 
+  /* The swatch goes above a small label, so all materials fit in one row. */
   #materials button {
     flex: 1;
-    padding: 0 4px;
+    flex-direction: column;
+    gap: 5px;
+    height: 44px;
+    min-width: 0;
+    padding: 0;
+    font-size: 11px;
   }
 
   .brush {
@@ -200,10 +226,6 @@ button[hidden] {
   .brush input {
     flex: 1;
     width: 0;
-  }
-
-  .brush-label {
-    display: none;
   }
 
   /* Narrow buttons leave more room for the slider. */
@@ -225,25 +247,25 @@ button[hidden] {
     flex: 1;
     width: auto;
   }
-
-  .palette-name {
-    display: none;
-  }
 }
 
 @media (max-height: 480px) {
   .toolbar {
     padding: 2px 10px;
-    gap: 0 14px;
-  }
-
-  .palette-name,
-  .brush-label {
-    display: none;
+    gap: 0 10px;
   }
 
   button,
   .brush input {
     height: 36px;
+  }
+
+  /* Narrow buttons, so that everything fits in two rows. */
+  .palette button {
+    width: 26px;
+  }
+
+  .brush input {
+    width: 80px;
   }
 }
