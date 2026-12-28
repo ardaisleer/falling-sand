@@ -59,20 +59,21 @@ scrolls sideways. It never covers the simulation.
 | Full | Enter or leave fullscreen. |
 | F key | Show or hide the FPS counter. |
 
-The simulation gets the size of the window when the page opens. If you resize the window later,
-the picture is only scaled. Reload the page to fill the new size.
+The simulation always fills the whole area beside the panel. You can resize the window or go
+fullscreen at any time without losing anything. A lower window hides the upper part, and it comes
+back when the window gets taller again. In a narrower window, everything looks smaller.
 
 Bursts never flash the whole screen. When many rockets are lit at once, they burst one after
 the other, less than three per second.
 
 ## Backgrounds
 
-- **Night**: dark, with faint stars and a soft moon. This is the default.
+- **Night**: dark, with faint stars and a soft moon.
 - **Dawn**: pink and lilac, with light mist.
 - **Sunny**: blue sky, a warm sun and a few small clouds.
 - **Cloudy**: layers of gray clouds that drift slowly.
 - **Sunset**: orange, pink and purple, with a low sun.
-- **Aurora**: a dark sky with slow green and purple waves.
+- **Aurora**: a dark sky with slow green and purple waves. This is the default.
 
 They only change the look, never the simulation. Your choice is remembered for the next visit.
 

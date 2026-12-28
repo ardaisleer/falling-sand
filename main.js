@@ -416,9 +416,11 @@ const BACKGROUNDS = [
 
 const FADE_TIME = 1; // Seconds from one background to the next.
 const BACKGROUND_KEY = "falling-sand-background";
-let selectedBackground = 0;
+const findBackground = (wanted) => BACKGROUNDS.findIndex(({ name }) => name === wanted);
+let selectedBackground = findBackground("Aurora");
 try {
-  selectedBackground = Math.max(BACKGROUNDS.findIndex(({ name }) => name === localStorage.getItem(BACKGROUND_KEY)), 0);
+  const remembered = findBackground(localStorage.getItem(BACKGROUND_KEY));
+  if (remembered >= 0) selectedBackground = remembered;
 } catch {} // Not allowed in some private windows.
 // How much of each background can be seen. Together always 1.
 const skyShares = Float32Array.from(BACKGROUNDS, (_, i) => (i === selectedBackground ? 1 : 0));
@@ -452,13 +454,20 @@ function getSkyValue(name) {
 }
 // --- Grid ------------------------------------------------------------------
 
-// The grid is created once and never changes. It has the shape of the free area beside the panel
-// when the page is opened. If the window changes later, the picture is only scaled.
-// A cell is at least 2x2 screen pixels. Large screens use a bigger whole number,
-// because the simulation cannot keep up with more cells than this.
+// The number of columns is chosen once and fits a maximized window, no matter how large the
+// window is when the page is opened. The picture always reaches from the panel to the right edge,
+// so a smaller window only shows smaller cells. The last row, the floor, is always at the bottom.
+//
+// The grid has room for many rows at the top. "topRow" is the first one that is in use, usually
+// the first one that can be seen. So a taller window gets new, empty rows at the top, and nothing
+// ever has to move, see updateRows().
+//
+// A cell has 2x2 pixels in a maximized window. Large screens use a bigger whole number, because
+// the simulation cannot keep up with more cells than this.
 const MIN_CELL_PIXELS = 2;
-const MAX_CELLS = 960 * 540;
-const MIN_AREA = 200; // Pixels, in case the window is still tiny.
+const MAX_SCREEN_CELLS = 960 * 540;
+const SMALLEST_WINDOW = 500; // Browsers do not make it narrower than this, except on phones.
+const MAX_ROWS = 4096;
 
 const canvas = document.getElementById("canvas");
 
@@ -467,16 +476,29 @@ function getCanvasPixels() {
   return [canvas.clientWidth, canvas.clientHeight].map((size) => Math.max(Math.round(size * window.devicePixelRatio), 1));
 }
 
-const [areaWidth, areaHeight] = getCanvasPixels().map((size) => Math.max(size, MIN_AREA));
-const cellPixels = Math.max(Math.ceil(Math.sqrt((areaWidth * areaHeight) / MAX_CELLS) - 0.01), MIN_CELL_PIXELS);
-const WIDTH = Math.floor(areaWidth / cellPixels);
-const HEIGHT = Math.floor(areaHeight / cellPixels);
+// Next to the simulation when the window is maximized, see style.css. Upright phones have the
+// panel below it instead.
+function getPanelWidth() {
+  if (screen.width <= 600 && screen.height >= screen.width) return 0;
+  return screen.height <= 480 ? 70 : 84;
+}
+
+const screenWidth = Math.max(screen.width - getPanelWidth(), 200) * window.devicePixelRatio;
+const screenHeight = Math.max(screen.height, 200) * window.devicePixelRatio;
+const cellPixels = Math.max(Math.ceil(Math.sqrt((screenWidth * screenHeight) / MAX_SCREEN_CELLS) - 0.01), MIN_CELL_PIXELS);
+const WIDTH = Math.floor(screenWidth / cellPixels);
+const SCREEN_ROWS = Math.floor(screenHeight / cellPixels); // Of a window as large as the screen.
+// Enough rows for the narrowest window that is as high as the screen, and for a phone that is turned.
+const tallestShape = Math.max(screen.height / Math.min(screen.width, SMALLEST_WINDOW), screen.width / screen.height);
+const HEIGHT = Math.min(Math.ceil(WIDTH * tallestShape), MAX_ROWS);
 const CELL_COUNT = WIDTH * HEIGHT;
+let topRow = 0;
+let firstVisibleRow = 0; // Above it are only rows that were visible before and are not empty.
 
 // Speeds, distances and the brush size are given in units, not in cells, so
-// everything looks equally fast and big on every grid. A screen always holds
+// everything looks equally fast and big on every grid. A maximized window always holds
 // 480x270 units, or the same area in another shape.
-const UNIT = Math.sqrt(CELL_COUNT / (480 * 270)); // Cells per unit.
+const UNIT = Math.sqrt((WIDTH * SCREEN_ROWS) / (480 * 270)); // Cells per unit.
 const UNIT_AREA = UNIT * UNIT; // Particles needed to fill one square unit.
 
 // One entry per cell, stored row by row: index = y * WIDTH + x.
@@ -499,7 +521,7 @@ let awakeNext = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks to update next st
 const redraw = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks to draw in the next frame.
 
 function isInside(x, y) {
-  return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
+  return x >= 0 && x < WIDTH && y >= topRow && y < HEIGHT;
 }
 
 // Makes sure a cell and its direct neighbors are updated in the next step.
@@ -547,7 +569,7 @@ function removeCell(x, y) {
 }
 
 function clearGrid() {
-  for (const array of [cells, grounded, heat, velocityX, velocityY]) array.fill(0);
+  for (const array of [cells, grounded, heat, velocityX, velocityY]) array.fill(0, topRow * WIDTH);
   bubbles.length = 0;
   sparks.length = 0;
   puffCount = 0;
@@ -557,6 +579,27 @@ function clearGrid() {
   hasStone = false; // Set again as soon as they are drawn.
   hasLava = false;
   awakeNext.fill(1);
+  updateRows(firstVisibleRow);
+}
+
+// Called when the size of the window has changed. Rows above it stay in use as long as there is
+// something in them. This neither moves nor wakes anything.
+function updateRows(firstVisible) {
+  const oldTop = topRow;
+  firstVisibleRow = firstVisible;
+  topRow = Math.min(findFirstUsedRow(oldTop, firstVisible), firstVisible);
+  if (topRow > oldTop) clearLight(topRow);
+}
+
+// The first row between these two that is not empty, or "end".
+function findFirstUsedRow(start, end) {
+  for (const { y } of rockets) end = Math.min(end, Math.max(Math.floor(y - ROCKET_HEIGHT), start));
+  for (let i = 0; i < glintCount; i++) end = Math.min(end, Math.max(Math.floor(glintY[i]), start));
+  for (let i = 0; i < puffCount; i++) end = Math.min(end, Math.max(Math.floor(puffY[i]), start));
+  for (let index = start * WIDTH; index < end * WIDTH; index++) {
+    if (cells[index] !== EMPTY || stemNode[index] !== 0) return (index / WIDTH) | 0;
+  }
+  return end;
 }
 
 // --- Movement helpers ------------------------------------------------------
@@ -1155,7 +1198,7 @@ function levelPool(startX, startY, id) {
     if (!isRestingLiquid(from, poolSurface[from], id)) continue;
     if (isCrust(id, poolSurface[from] * WIDTH + from)) continue;
     const target = poolSurface[to] - 1;
-    if (target < 0 || cells[target * WIDTH + to] !== EMPTY) continue;
+    if (target < topRow || cells[target * WIDTH + to] !== EMPTY) continue;
     move(from, poolSurface[from], to, target);
     grounded[target * WIDTH + to] = 1;
     poolSurface[from]++;
@@ -1200,10 +1243,10 @@ function step() {
   [awake, awakeNext] = [awakeNext, awake];
   for (let i = 0; i < redraw.length; i++) redraw[i] |= awake[i];
   awakeNext.fill(0);
-  moved.fill(0);
+  moved.fill(0, topRow * WIDTH);
 
   // Bottom to top, so a falling column moves together.
-  for (let y = HEIGHT - 1; y >= 0; y--) {
+  for (let y = HEIGHT - 1; y >= topRow; y--) {
     const chunkRow = (y >> CHUNK_SHIFT) * CHUNKS_X;
     // A random scan direction per row avoids a left/right bias.
     const leftToRight = Math.random() < 0.5;
@@ -1694,7 +1737,7 @@ function updatePuffs() {
     puffPhase[i] += 0.05;
     puffSpeedY[i] += (-speed * UNIT - puffSpeedY[i]) * 0.06;
     puffSpeedX[i] += (Math.sin(puffPhase[i]) * sway * UNIT - puffSpeedX[i]) * 0.05;
-    if (puffAge[i] >= 1 || puffY[i] < 0) {
+    if (puffAge[i] >= 1 || puffY[i] < topRow) {
       endPuff(i, id);
       continue;
     }
@@ -1726,7 +1769,7 @@ function movePuff(i) {
   const y = puffY[i];
   let nextX = x + puffSpeedX[i];
   const nextY = y + puffSpeedY[i];
-  if (nextY < 0 || isOpenForPuffs(nextX | 0, nextY | 0)) {
+  if (nextY < topRow || isOpenForPuffs(nextX | 0, nextY | 0)) {
     puffX[i] = Math.min(Math.max(nextX, 0), WIDTH - 1);
     puffY[i] = nextY;
     return nextX >= 0 && nextX < WIDTH;
@@ -1920,7 +1963,7 @@ function clearPlants() {
   nodeState.fill(FREE);
   nodeBranch.fill(null);
   crowd.fill(0);
-  stemNode.fill(0);
+  stemNode.fill(0, topRow * WIDTH);
   stemLight.fill(0);
   seedsOfChunk.clear();
   nodeCount = 0;
@@ -2160,7 +2203,7 @@ function steer(branch) {
 function rateCell(x, y) {
   x = Math.floor(x);
   y = Math.floor(y);
-  if (!isInside(x, y)) return y < 0 ? 0 : 1;
+  if (!isInside(x, y)) return y < topRow ? 0 : 1;
   const id = cells[y * WIDTH + x];
   if (stemNode[y * WIDTH + x] !== 0) return 0.35;
   if (id === EMPTY || id === DRINK) return 0;
@@ -2490,7 +2533,7 @@ let lastArrival = -1; // The latest planned burst of all rockets that are in the
 function clearFireworks() {
   rockets.length = 0;
   rocketSlots.fill(null);
-  rocketMarks.fill(0);
+  rocketMarks.fill(0, topRow * WIDTH);
   glintCount = 0;
   burstLights.length = 0;
   lastArrival = -1;
@@ -2509,8 +2552,8 @@ function placeRocket(centerX, centerY) {
   const slot = rocketSlots.indexOf(null, 1);
   if (slot < 0 || !isInside(Math.floor(centerX), Math.floor(centerY))) return;
   const x = Math.min(Math.max(centerX, 2 * ROCKET_SIDE), WIDTH - 2 * ROCKET_SIDE);
-  let y = Math.min(Math.max(centerY + ROCKET_HEIGHT / 2, ROCKET_HEIGHT + 1), HEIGHT);
-  const highest = Math.max(y - 40 * UNIT, ROCKET_HEIGHT + 1);
+  let y = Math.min(Math.max(centerY + ROCKET_HEIGHT / 2, topRow + ROCKET_HEIGHT + 1), HEIGHT);
+  const highest = Math.max(y - 40 * UNIT, topRow + ROCKET_HEIGHT + 1);
   while (y > highest && !hasRocketRoom(x, y)) y--;
   if (!hasRocketRoom(x, y)) return;
   const rocket = {
@@ -2702,8 +2745,10 @@ const FUSE_COLOR = [255, 186, 92];
 // The time of the burst is planned before the start, so rockets that are lit together arrive one
 // after the other. If there are too many, the last ones keep their fuse glowing for a little longer.
 function launch(rocket) {
-  const top = HEIGHT * randomBetween(0.12, 0.34);
-  const height = Math.max(rocket.y - Math.max(Math.min(top, rocket.y - 60 * UNIT), 26 * UNIT), 0);
+  // Up to here, but not higher than in a maximized window if this one is very tall.
+  const part = randomBetween(0.12, 0.34);
+  const top = Math.max(mix(firstVisibleRow, HEIGHT, part), rocket.y - (1 - part) * SCREEN_ROWS);
+  const height = Math.max(rocket.y - Math.max(Math.min(top, rocket.y - 60 * UNIT), firstVisibleRow + 26 * UNIT), 0);
   const end = Math.max(effectTime + 0.65 + height / RISE_SPEED, lastArrival + BURST_GAP);
   if (end > effectTime + MAX_FLIGHT) return;
   lastArrival = end;
@@ -2776,7 +2821,7 @@ function hitsWall(x, y) {
   for (const [side, height] of [[0, ROCKET_HEIGHT], [-0.7, 0.75 * ROCKET_HEIGHT], [0.7, 0.75 * ROCKET_HEIGHT]]) {
     const cellX = Math.floor(x + side * ROCKET_SIDE);
     const cellY = Math.floor(y - height);
-    if (cellX < 0 || cellX >= WIDTH || cellY < 0) return true;
+    if (cellX < 0 || cellX >= WIDTH || cellY < topRow) return true;
     if (cellY < HEIGHT && isSolid(cells[cellY * WIDTH + cellX])) return true;
   }
   return false;
@@ -2843,7 +2888,7 @@ function getTableColor(index) {
 
 function burst(rocket) {
   const x = Math.min(Math.max(rocket.x + Math.sin(rocket.angle) * ROCKET_HEIGHT * 0.6, 0), WIDTH - 1);
-  const y = Math.min(Math.max(rocket.y - Math.cos(rocket.angle) * ROCKET_HEIGHT * 0.6, 0), HEIGHT - 1);
+  const y = Math.min(Math.max(rocket.y - Math.cos(rocket.angle) * ROCKET_HEIGHT * 0.6, topRow), HEIGHT - 1);
   // Never the same shape twice in a row.
   lastShape = (lastShape + 1 + ((Math.random() * (BURSTS.length - 1)) | 0)) % BURSTS.length;
   const { name, sparks: count, radius, drag, drift, life, trail, aim } = BURSTS[lastShape];
@@ -3112,7 +3157,8 @@ function updateAuto() {
     const sway = Math.sin(time * 0.21 + i * 2.1) * 0.75 + Math.sin(time * 0.093 + i * 4) * 0.25;
     const x = (WIDTH / streams) * (i + 0.5 + sway * 0.55);
     const phase = (time / COLOR_CYCLE + i / streams) % 1;
-    sprayLine(SAND, AUTO_STREAM_SIZE, x, 3 * UNIT, x, 3 * UNIT, AUTO_STREAM_FLOW, phase);
+    const y = firstVisibleRow + 3 * UNIT;
+    sprayLine(SAND, AUTO_STREAM_SIZE, x, y, x, y, AUTO_STREAM_FLOW, phase);
   }
   if (autoSteps % 30 === 0 && isNearlyFull()) {
     isDraining = true;
@@ -3124,16 +3170,17 @@ function updateAuto() {
 
 // True if resting particles have reached the top and fill most of the screen.
 function isNearlyFull() {
-  const topRow = Math.floor(HEIGHT * 0.14);
+  const row = Math.floor(mix(firstVisibleRow, HEIGHT, 0.14));
   let count = 0;
-  for (let index = topRow * WIDTH; index < (topRow + 1) * WIDTH; index++) {
+  for (let index = row * WIDTH; index < (row + 1) * WIDTH; index++) {
     if (grounded[index] !== 0 && velocityY[index] < UNIT) count++;
   }
   if (count < 8 * UNIT) return false;
 
   let filled = 0;
-  for (let index = 0; index < CELL_COUNT; index++) if (cells[index] !== EMPTY) filled++;
-  return filled > CELL_COUNT * 0.5;
+  const start = firstVisibleRow * WIDTH;
+  for (let index = start; index < CELL_COUNT; index++) if (cells[index] !== EMPTY) filled++;
+  return filled > (CELL_COUNT - start) * 0.5;
 }
 
 // Lowers whole columns, which keeps the color layers intact. Columns near a
@@ -3175,7 +3222,7 @@ function lowerColumns() {
       const to = row + x;
       const from = to - WIDTH;
       redraw[chunkRow + (x >> CHUNK_SHIFT)] = 1;
-      if (y === 0 || IS_FIXED[cells[from]] !== 0) {
+      if (y === topRow || IS_FIXED[cells[from]] !== 0) {
         removeCell(x, y); // The top of this column.
         continue;
       }
@@ -3254,6 +3301,11 @@ function getLightCell(x, y) {
     ((x / LIGHT_SCALE) | 0) + LIGHT_MARGIN) * 3;
 }
 
+// The rows above it are not in use and dark. The margin is taken from them.
+function getFirstLightRow() {
+  return Math.floor(topRow / LIGHT_SCALE);
+}
+
 function addLight(target, x, y, color, amount) {
   const index = getLightCell(x, y);
   target[index] += colorTable[color] * amount;
@@ -3301,7 +3353,7 @@ function renderGrid(steps) {
   updateTwinkles(simulatedSteps);
   frameCount++;
 
-  for (let chunkY = 0; chunkY < CHUNKS_Y; chunkY++) {
+  for (let chunkY = topRow >> CHUNK_SHIFT; chunkY < CHUNKS_Y; chunkY++) {
     for (let chunkX = 0; chunkX < CHUNKS_X; chunkX++) {
       const chunk = chunkY * CHUNKS_X + chunkX;
       // This glow changes slowly, so only every fourth row of chunks is drawn in each frame.
@@ -3325,7 +3377,7 @@ function renderGrid(steps) {
   drawTwinkles();
 
   // Copy the new pixels, at most one rectangle per row of chunks.
-  for (let chunkY = 0; chunkY < CHUNKS_Y; chunkY++) {
+  for (let chunkY = topRow >> CHUNK_SHIFT; chunkY < CHUNKS_Y; chunkY++) {
     const row = chunkY * CHUNKS_X;
     let first = 0;
     let last = CHUNKS_X - 1;
@@ -3573,7 +3625,7 @@ function drawHotGrain(x, y, index) {
 // line of light instead of separate dots.
 function drawTrail(x, y, index, color) {
   const speed = velocityY[index];
-  const length = Math.min(Math.ceil(speed), y);
+  const length = Math.min(Math.ceil(speed), y - topRow);
   const slope = velocityX[index] / speed;
   for (let i = 1; i <= length; i++) {
     const trailX = x - Math.round(slope * i);
@@ -3603,7 +3655,7 @@ function redrawCell(index) {
 
 function updateTwinkles(steps) {
   for (let i = randomRound(TWINKLE_CHANCE * steps); i > 0; i--) {
-    const index = (Math.random() * CELL_COUNT) | 0;
+    const index = Math.floor(randomBetween(topRow * WIDTH, CELL_COUNT));
     if (IS_GLOWING[cells[index]] !== 0 && heat[index] < 0.1) {
       twinkles.push({ index, age: 0, duration: 90 + Math.random() * 90 });
     }
@@ -3653,13 +3705,22 @@ const TINY = 0.001;
 
 const RESTING_GLOW = 0.75; // Strength of the light of settled grains.
 
+// Light that is left in the rows above this one, which are no longer in use.
+function clearLight(row) {
+  const end = Math.floor(row / LIGHT_SCALE) * lightWidth * 3;
+  light.fill(0, 0, end);
+  lightPulses.fill(0, 0, end);
+  lightBytes.fill(0, 0, (end / 3) * 4);
+}
+
 function updateLight(steps) {
   // Light follows its sources with a delay, so it never flickers.
   const follow = 1 - Math.pow(0.84, steps);
   const fade = Math.pow(0.95, steps);
   let firstLit = lightSize;
   let lastLit = -1;
-  for (let i = 0; i < lightSize; i++) {
+  // The margin above the first row included.
+  for (let i = getFirstLightRow() * lightWidth * 3; i < lightSize; i++) {
     const value = light[i] + (lightSource[i] + lightPulses[i] - light[i]) * follow;
     light[i] = 0;
     if (value > TINY) {
@@ -3717,11 +3778,12 @@ let hasLiquid = false;
 
 function updatePools(steps) {
   hasLiquid = false;
+  const top = (topRow >> CHUNK_SHIFT) * 2;
   for (let x = 0; x < poolWidth; x++) {
     // Downward: how much liquid is above each cell. Sand in the water counts too,
     // so the color does not change around it.
     let depth = 0;
-    for (let y = 0; y < poolHeight; y++) {
+    for (let y = top; y < poolHeight; y++) {
       const cell = y * poolWidth + x;
       const share = liquidShare[cell];
       if (share > 0) hasLiquid = true;
@@ -3732,7 +3794,7 @@ function updatePools(steps) {
     }
     // Upward: every cell learns the full thickness of its pool. The air right above
     // continues the depth with negative values, which puts zero at the surface.
-    for (let y = poolHeight - 2; y >= 0; y--) {
+    for (let y = poolHeight - 2; y >= top; y--) {
       const cell = (y * poolWidth + x) * 2;
       const below = cell + poolWidth * 2;
       if (poolTarget[cell + 1] > 0) {
@@ -3744,7 +3806,7 @@ function updatePools(steps) {
     }
   }
   const follow = 1 - Math.pow(0.8, steps);
-  for (let y = 0; y < poolHeight; y++) {
+  for (let y = top; y < poolHeight; y++) {
     for (let x = 0; x < poolWidth; x++) {
       const cell = y * poolWidth + x;
       const left = x > 0 ? cell - 1 : cell;
@@ -4390,8 +4452,8 @@ void main() {
       abs(here.a * 255.0 - ${WOOD_BELOW_SAND}.0) < 0.5) stone.a = 1.0;` : ""}
   }
 
-  // Background and glow also fill the space around the picture. They are only
-  // calculated where they can be seen, which saves time on large screens.
+  // Background and glow are only calculated where they can be seen, which saves time on large
+  // screens.
   vec3 color = liquid.rgb;
   if ((liquid.a < 1.0 || stone.a > 0.0) && grain.a < 1.0) {
     vec3 glow = texture(light, (cell / ${LIGHT_SCALE}.0 + ${LIGHT_MARGIN}.0) / LIGHT_SIZE).rgb;
@@ -4630,14 +4692,14 @@ const PLANT_PICTURE = `${SHADER_START}
 uniform sampler2D plantPicture;
 uniform sampler2D airPicture;
 uniform bool hasPuffs;
-uniform vec2 corner;
+uniform vec4 view;
+uniform vec2 canvasSize;
 out vec4 result;
 void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy - corner);
-  result = texelFetch(plantPicture, pixel, 0);
+  result = texelFetch(plantPicture, ivec2(gl_FragCoord.xy), 0);
   if (!hasPuffs || max(result.a, max(result.r, result.g)) == 0.0) return;
-  vec2 position = (vec2(pixel) + 0.5) / vec2(textureSize(plantPicture, 0));
-  vec4 puffs = textureLod(airPicture, vec2(position.x, 1.0 - position.y), 0.0);
+  vec2 pixel = vec2(gl_FragCoord.x, canvasSize.y - gl_FragCoord.y);
+  vec4 puffs = textureLod(airPicture, (pixel - view.xy) / view.zw, 0.0);
   result.rgb = result.rgb * (1.0 - puffs.a) + puffs.rgb * result.a;
 }`;
 
@@ -5016,6 +5078,7 @@ uniform sampler2D amounts;
 uniform sampler2D stonePicture;
 uniform sampler2D plantPicture;
 uniform bool hasLiquid;
+uniform bool hasStone;
 uniform bool hasPlants;
 uniform vec4 lights[${MAX_BURST_LIGHTS}]; // Position and strength.
 uniform vec3 colors[${MAX_BURST_LIGHTS}];
@@ -5024,8 +5087,7 @@ uniform float canvasHeight;
 uniform float pixels;
 out vec4 result;
 void main() {
-  vec2 pixel = vec2(gl_FragCoord.x, canvasHeight - gl_FragCoord.y) - view;
-  vec2 cell = pixel / pixels;
+  vec2 cell = (vec2(gl_FragCoord.x, canvasHeight - gl_FragCoord.y) - view) / pixels;
   vec3 sum = vec3(0.0);
   for (int i = 0; i < ${MAX_BURST_LIGHTS}; i++) {
     vec2 way = (cell - lights[i].xy) / ${BURST_LIGHT_RADIUS.toFixed(1)};
@@ -5035,7 +5097,7 @@ void main() {
   if (max(sum.r, max(sum.g, sum.b)) < 0.004) discard;
 
   // Color and coverage of what is there, one on top of the other.
-  vec4 surface = texture(stonePicture, cell / GRID_SIZE);
+  vec4 surface = hasStone ? texture(stonePicture, cell / GRID_SIZE) : vec4(0.0);
   surface.rgb *= surface.a;
   if (hasLiquid) {
     vec3 around = texture(amounts, cell / GRID_SIZE).rgb;
@@ -5045,7 +5107,7 @@ void main() {
   vec4 grain = texelFetch(grid, ivec2(cell), 0);
   if (grain.a > 0.997) surface = grain;
   if (hasPlants) {
-    vec4 plant = texelFetch(plantPicture, ivec2(pixel.x, float(textureSize(plantPicture, 0).y) - pixel.y), 0);
+    vec4 plant = texelFetch(plantPicture, ivec2(gl_FragCoord.xy), 0);
     surface = surface * (1.0 - plant.a) + vec4(plant.rgb, plant.a);
   }
   result = vec4(sum * (0.36 * surface.a + 0.6 * surface.rgb), 0.0);
@@ -5270,9 +5332,11 @@ function uploadGrid(x, y, width, height) {
   gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
 }
 
-function uploadTexture(unit, width, height, format, type, data) {
+// Leaves out the rows before "first", if there are any that have not changed.
+function uploadTexture(unit, width, height, format, type, data, first = 0) {
   gl.activeTexture(gl.TEXTURE0 + unit);
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, format, type, data);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, first, width, height - first, format, type, data,
+    (data.length / height) * first);
 }
 
 // The graphics card can lose everything, for example after a driver restart.
@@ -5282,23 +5346,24 @@ canvas.addEventListener("webglcontextlost", (event) => {
 });
 canvas.addEventListener("webglcontextrestored", createRenderer);
 
-// Position of the picture on the canvas, in canvas pixels.
+// Position of the whole grid on the canvas, in canvas pixels. It is as wide as the canvas, and its
+// first rows are usually above the upper edge.
 const view = { x: 0, y: 0, width: 0, height: 0, scale: 1 };
 
-// Fits the picture into the canvas: as large as possible, centered at the lower edge, and with
-// its proportions unchanged. Runs before every frame, so the canvas is always
-// redrawn right after its size has changed. The grid itself is never touched.
+// Fits the grid to the canvas: always as wide, with the floor at the lower edge. Runs before every
+// frame, so the canvas is always redrawn right after its size has changed.
 function updateView() {
   const [width, height] = getCanvasPixels();
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
   }
-  view.scale = Math.min(width / WIDTH, height / HEIGHT);
-  view.width = Math.round(WIDTH * view.scale);
-  view.height = Math.round(HEIGHT * view.scale);
-  view.x = Math.floor((width - view.width) / 2);
-  view.y = height - view.height; // The floor is always at the bottom.
+  view.scale = width / WIDTH; // Canvas pixels per cell.
+  view.width = width;
+  view.height = HEIGHT * view.scale;
+  view.y = height - view.height;
+  const firstVisible = Math.max(Math.floor(-view.y / view.scale), 0);
+  if (firstVisible !== firstVisibleRow) updateRows(firstVisible);
 }
 
 function runProgram({ program, uniforms }, target, width, height) {
@@ -5371,16 +5436,22 @@ function drawScreen() {
   gl.bindVertexArray(renderer.emptyShape);
   drawSky();
 
-  uploadTexture(UNITS.light, lightWidth, lightHeight, gl.RGBA, gl.UNSIGNED_BYTE, lightBytes);
+  uploadTexture(UNITS.light, lightWidth, lightHeight, gl.RGBA, gl.UNSIGNED_BYTE, lightBytes,
+    getFirstLightRow());
   if (hasLiquid) {
-    uploadTexture(UNITS.pools, poolWidth, poolHeight, gl.RG, gl.FLOAT, pools);
+    uploadTexture(UNITS.pools, poolWidth, poolHeight, gl.RG, gl.FLOAT, pools, (topRow >> CHUNK_SHIFT) * 2);
     updateSurface();
     uploadTexture(UNITS.waves, WAVE_COUNT, 1, gl.RG, gl.FLOAT, surfaceData);
     // Steps 1 and 2, only where the shape of a liquid has changed.
     runOnChunks(renderer.blurRows, targets.rows, reshaped, 0, 2, 1);
     runOnChunks(renderer.blurColumns, targets.amounts, reshaped, 1, 2, 2);
     reshaped.fill(0);
+    // Only the visible rows, and a few more for smooth edges.
+    const first = Math.max((firstVisibleRow >> 1) - 4, 0);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, first, halfWidth, halfHeight - first);
     runProgram(renderer.liquids, targets.liquids, halfWidth, halfHeight);
+    gl.disable(gl.SCISSOR_TEST);
   }
 
   if (rewarmed.includes(1)) {
@@ -5396,7 +5467,7 @@ function drawScreen() {
   gl.useProgram(screenProgram.program);
   if (hasHeat) gl.uniform1i(uniforms.hasPuffs, puffCount > 0 ? 1 : 0);
   gl.uniform2f(uniforms.view, view.x, view.y);
-  gl.uniform2f(uniforms.cellsPerPixel, WIDTH / view.width, HEIGHT / view.height);
+  gl.uniform2f(uniforms.cellsPerPixel, 1 / view.scale, 1 / view.scale);
   gl.uniform1f(uniforms.canvasHeight, canvas.height);
   gl.uniform2f(uniforms.canvasSize, canvas.width, canvas.height);
   runProgram(screenProgram, null, canvas.width, canvas.height);
@@ -5473,7 +5544,7 @@ function runOnChunks({ program, uniforms }, target, marks, reach, cellsX, cellsY
   gl.useProgram(program);
   if (uniforms.time) gl.uniform1f(uniforms.time, effectTime);
   gl.enable(gl.SCISSOR_TEST);
-  for (let y = 0; y < CHUNKS_Y; y++) {
+  for (let y = topRow >> CHUNK_SHIFT; y < CHUNKS_Y; y++) {
     for (let x = 0; x < CHUNKS_X; x++) {
       if (!isNeeded(x, y)) continue;
       const first = x;
@@ -5693,13 +5764,13 @@ function copyToBuffer(buffer, data, first, count) {
   gl.bufferSubData(gl.ARRAY_BUFFER, first * 4, data, first, count);
 }
 
-// Draws stems, leaves and flowers. "x" and "y" are the place of the grid in the target.
-function drawPlantShapes({ stems, leaves, flowers: sprites }, nodes, isLive, x, y, width, height) {
+// Draws stems, leaves and flowers. The target must be as large as the canvas.
+function drawPlantShapes({ stems, leaves, flowers: sprites }, nodes, isLive) {
   for (const [{ program, uniforms, shape }, count] of [[stems, nodes], [leaves, nodes], [sprites, spriteCount]]) {
     if (count === 0) continue;
     gl.useProgram(program);
-    gl.uniform4f(uniforms.view, x, y, view.width, view.height);
-    gl.uniform2f(uniforms.canvasSize, width, height);
+    gl.uniform4f(uniforms.view, view.x, view.y, view.width, view.height);
+    gl.uniform2f(uniforms.canvasSize, canvas.width, canvas.height);
     gl.uniform1i(uniforms.hasPuffs, isLive && puffCount > 0 ? 1 : 0);
     if (uniforms.isLive) gl.uniform1i(uniforms.isLive, isLive ? 1 : 0);
     if (uniforms.time) gl.uniform1f(uniforms.time, effectTime);
@@ -5711,7 +5782,7 @@ function drawPlantShapes({ stems, leaves, flowers: sprites }, nodes, isLive, x, 
 
 // Brings the next part of the picture up to date, or all of it if its size has changed.
 function updatePlantPicture(group) {
-  const { width, height } = view;
+  const { width, height } = canvas;
   let parts = 1;
   if (plantPicture.texture === null || plantPicture.width !== width || plantPicture.height !== height) {
     if (plantPicture.texture !== null) {
@@ -5733,7 +5804,7 @@ function updatePlantPicture(group) {
     const bottom = Math.floor((height * plantPart) / PLANT_PARTS);
     gl.scissor(0, bottom, width, Math.floor((height * (plantPart + 1)) / PLANT_PARTS) - bottom);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    drawPlantShapes(group, nodeCount, false, 0, 0, width, height);
+    drawPlantShapes(group, nodeCount, false);
   }
   gl.disable(gl.SCISSOR_TEST);
 }
@@ -5767,14 +5838,14 @@ function drawPlants() {
     // Put it on the screen, from the highest plant down.
     let top = 0;
     while (top < crowd.length && crowd[top] === 0) top++;
-    const highest = Math.max(Math.floor(top / crowdWidth) * CROWD_SIZE - 12 * UNIT, 0) * view.scale;
+    const highest = view.y + (Math.floor(top / crowdWidth) * CROWD_SIZE - 12 * UNIT) * view.scale;
     gl.bindVertexArray(renderer.emptyShape);
     gl.useProgram(picture.program);
     gl.uniform1i(picture.uniforms.hasPuffs, puffCount > 0 ? 1 : 0);
-    const bottom = canvas.height - view.y - view.height;
-    gl.uniform2f(picture.uniforms.corner, view.x, bottom);
+    gl.uniform4f(picture.uniforms.view, view.x, view.y, view.width, view.height);
+    gl.uniform2f(picture.uniforms.canvasSize, canvas.width, canvas.height);
     gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(view.x, bottom, view.width, Math.ceil(view.height - highest));
+    gl.scissor(0, 0, canvas.width, Math.max(Math.ceil(canvas.height - highest), 0));
     runProgram(picture, null, canvas.width, canvas.height);
     gl.disable(gl.SCISSOR_TEST);
   }
@@ -5784,7 +5855,7 @@ function drawPlants() {
   spriteCount = liveSprites;
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, canvas.width, canvas.height);
-  drawPlantShapes(live, liveNodeCount, true, view.x, view.y, canvas.width, canvas.height);
+  drawPlantShapes(live, liveNodeCount, true);
   gl.disable(gl.BLEND);
   gl.bindVertexArray(renderer.emptyShape);
 }
@@ -5838,9 +5909,7 @@ function drawFireworks() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.enable(gl.BLEND);
-  gl.enable(gl.SCISSOR_TEST); // Nothing is drawn outside of the picture.
   if (burstLights.length > 0) drawBurstLight(group.light);
-  gl.scissor(view.x, canvas.height - view.y - view.height, view.width, view.height);
 
   if (rockets.length > 0) {
     rockets.forEach(collectRocket);
@@ -5855,7 +5924,6 @@ function drawFireworks() {
     useFireworkProgram(group.heads);
     gl.drawArrays(gl.POINTS, 0, glintCount);
   }
-  gl.disable(gl.SCISSOR_TEST);
   gl.disable(gl.BLEND);
   gl.bindVertexArray(renderer.emptyShape);
 }
@@ -5896,12 +5964,15 @@ function drawBurstLight({ program, uniforms }) {
   gl.uniform1f(uniforms.canvasHeight, canvas.height);
   gl.uniform1f(uniforms.pixels, view.scale);
   gl.uniform1i(uniforms.hasLiquid, hasLiquid ? 1 : 0);
+  gl.uniform1i(uniforms.hasStone, hasStone ? 1 : 0);
   gl.uniform1i(uniforms.hasPlants, plantPicture.partsLeft > 0 ? 1 : 0);
   gl.bindVertexArray(renderer.emptyShape);
   gl.blendFunc(gl.ONE, gl.ONE);
+  gl.enable(gl.SCISSOR_TEST);
   gl.scissor(view.x + left * view.scale, canvas.height - view.y - bottom * view.scale,
     (right - left) * view.scale, (bottom - top) * view.scale);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.disable(gl.SCISSOR_TEST);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 }
 
@@ -6078,10 +6149,9 @@ function pour() {
 // exact at every window size and zoom level.
 function pointerToCell(event) {
   updateView();
-  const bounds = canvas.getBoundingClientRect();
-  const canvasX = ((event.clientX - bounds.left) / bounds.width) * canvas.width;
-  const canvasY = ((event.clientY - bounds.top) / bounds.height) * canvas.height;
-  return { x: (canvasX - view.x) / view.scale, y: (canvasY - view.y) / view.scale };
+  const { left, bottom, width } = canvas.getBoundingClientRect();
+  const cellSize = width / WIDTH;
+  return { x: (event.clientX - left) / cellSize, y: HEIGHT - (bottom - event.clientY) / cellSize };
 }
 
 // Pointer events cover mouse, touch and pen.
