@@ -30,12 +30,26 @@
 //   lifetime Seconds until it ends, see REACTIONS.
 //   hidden   true for materials without a button.
 //   update   Movement rule, called once per step. Leave out if it never moves.
+//   icon     Shape of its icon, as an SVG path in a square of 24x24. A circle if left out.
+//   palette  true if it uses the sand palettes although it has its own colors.
 const MATERIALS = [
   // Empty space must stay first: a cell value of 0 means "empty".
-  { name: "Eraser", colors: [[12, 14, 22], [12, 14, 22]], density: 0 },
-  { name: "Sand", density: 2, glow: true, spray: 0.7, splash: 0.2, update: updatePowder },
+  {
+    name: "Eraser", colors: [[12, 14, 22], [12, 14, 22]], density: 0,
+    icon: "M14.4 3.4l6.2 6.2a1.8 1.8 0 0 1 0 2.5L12.8 20H21v1.8H7.4L3 17.4a1.8 1.8 0 0 1 0-2.5L11.9 3.4a1.8 1.8 0 0 1 2.5 0ZM8.4 10.3l-4 4.9a.6.6 0 0 0 0 .8L8.2 20h2.1l3.8-3.9Z",
+  },
+  {
+    name: "Sand",
+    density: 2,
+    glow: true,
+    spray: 0.7,
+    splash: 0.2,
+    update: updatePowder,
+    icon: "M1 21C6 21 7.6 12.5 12 12.5S18 21 23 21ZM12 2.4a1.7 1.7 0 1 0 .01 0ZM7.6 6.6a1.4 1.4 0 1 0 .01 0ZM16 7.2a1.4 1.4 0 1 0 .01 0Z",
+  },
   {
     name: "Water",
+    icon: "M12 2C12 2 5 10.4 5 15.1A7 7 0 0 0 19 15.1C19 10.4 12 2 12 2Z",
     colors: [[72, 216, 214], [12, 82, 178]],
     density: 1,
     liquid: true,
@@ -44,9 +58,13 @@ const MATERIALS = [
     spread: 12,
     update: updateLiquid,
   },
-  { name: "Wall", colors: [[46, 47, 53], [96, 93, 91]], density: Infinity, stone: true },
+  {
+    name: "Wall", colors: [[46, 47, 53], [96, 93, 91]], density: Infinity, stone: true,
+    icon: "M2 4h9v4.6H2ZM12.4 4H22v4.6H12.4ZM2 10h5v4.6H2ZM8.4 10h8v4.6h-8ZM17.8 10H22v4.6H17.8ZM2 16h9v4.6H2ZM12.4 16H22v4.6H12.4Z",
+  },
   {
     name: "Lava",
+    icon: "M2 3H22V8.5A2.2 2.2 0 0 1 17.6 8.5 1.6 1.6 0 0 0 14.4 8.5V14.5A2.4 2.4 0 0 1 9.6 14.5V10.5A1.5 1.5 0 0 0 6.6 10.5V11A2.3 2.3 0 0 1 2 11ZM12 18.6a1.7 1.7 0 1 0 .01 0ZM19.8 12.6a1.4 1.4 0 1 0 .01 0Z",
     colors: [[255, 178, 46], [226, 62, 10]],
     density: 1.5,
     liquid: true,
@@ -58,9 +76,13 @@ const MATERIALS = [
     flow: 0.16,
     update: updateLiquid,
   },
-  { name: "Wood", colors: [[74, 45, 27], [150, 101, 60]], density: Infinity, wood: true },
+  {
+    name: "Wood", colors: [[74, 45, 27], [150, 101, 60]], density: Infinity, wood: true,
+    icon: "M5.6 6H18.4A3.6 6 0 0 1 18.4 18H5.6A3.6 6 0 0 1 5.6 6ZM5.6 8A2 4 0 1 0 5.7 8ZM5.6 10.6A.8 1.4 0 1 0 5.7 10.6ZM11 9.2h7v1.3h-7ZM13 13h6v1.3h-6Z",
+  },
   {
     name: "Fire",
+    icon: "M12.6 1.5C13.2 5.5 18.5 7.8 18.5 13.9A6.5 6.5 0 0 1 5.5 13.9C5.5 11 7 9.3 8.2 7.6 8.5 9.2 9.2 10.1 10.2 10.6 10.4 7 10.9 4 12.6 1.5Z",
     colors: [[255, 196, 70], [255, 92, 18]],
     density: 0.1,
     light: 0.03,
@@ -89,6 +111,7 @@ const MATERIALS = [
   },
   {
     name: "Seed",
+    icon: "M11 22V15.4C6.4 15.2 3.3 12 3 7 7.9 7.1 11 9.8 11.8 12.8 12.5 7.7 15.8 4 21.2 3.6 21.2 9.7 18.2 13.7 13 14.4V22Z",
     colors: [[196, 255, 110], [74, 190, 60]],
     density: 2,
     glow: true,
@@ -100,7 +123,11 @@ const MATERIALS = [
   { name: "Vine", colors: [[60, 255, 100], [24, 190, 74]], density: 0, hidden: true },
   { name: "Burning Vine", colors: [[255, 150, 40], [230, 70, 14]], density: 0, lifetime: 2.6, hidden: true },
   // These never fill a cell either. See "Fireworks" below. Their real colors come from the palette.
-  { name: "Firework", colors: [[255, 82, 160], [118, 92, 255]], density: 0, single: 26 },
+  {
+    name: "Firework", colors: [[255, 82, 160], [118, 92, 255]], density: 0, single: 26,
+    palette: true,
+    icon: "M12 10a2 2 0 1 0 .01 0ZM12.0 7.8L13.2 3.2L12.0 1.0L10.8 3.2ZM15.0 9.0L18.3 7.4L18.2 5.8L16.6 5.7ZM16.2 12.0L20.8 13.2L23.0 12.0L20.8 10.8ZM15.0 15.0L16.6 18.3L18.2 18.2L18.3 16.6ZM12.0 16.2L10.9 20.8L12.0 23.0L13.2 20.8ZM9.0 15.0L5.7 16.6L5.8 18.2L7.4 18.3ZM7.8 12.0L3.2 10.9L1.0 12.0L3.2 13.2ZM9.0 9.0L7.4 5.7L5.8 5.8L5.7 7.4Z",
+  },
   { name: "Lit Firework", colors: [[255, 196, 70], [255, 92, 18]], density: 0, hidden: true },
   { name: "Wet Firework", colors: [[110, 140, 170], [70, 90, 120]], density: 0, lifetime: 2.5, hidden: true },
   { name: "Spark", colors: [[255, 220, 150], [255, 140, 40]], density: 0, hidden: true },
@@ -285,31 +312,165 @@ PALETTES.forEach(({ colors }, paletteIndex) => {
 
 let selectedPalette = 0;
 
+// --- Backgrounds -----------------------------------------------------------
+
+// The sky behind the simulation. It is only drawn and never changes anything else. To add one, add
+// an entry; its preview is created automatically.
+//
+//   day    How bright it is, from 0 to 1. The brighter, the more fireworks, vines and falling
+//          water cover what is behind them. Light alone could not be seen there.
+//   veil   How much the glow of sand, fire and lava hides the sky, from 0 to 1. This keeps its
+//          color, because on a bright sky it would only add up to white.
+//   bloom  Strength of that glow.
+//   sky    What the shader does to get the "color" of a point. "p" is its position, from 0 at the
+//          top to 1 at the bottom and just as large to the right. "right" is the right edge.
+const BACKGROUNDS = [
+  {
+    name: "Night", day: 0, veil: 0, bloom: 1,
+    sky: `
+      color = mix(vec3(13.0, 14.0, 24.0), vec3(6.0, 6.0, 12.0), p.y) / 255.0;
+      color += getStars(p) * vec3(0.44, 0.48, 0.60) * (1.0 - 0.8 * p.y);
+      vec2 moon = p - vec2(right - 0.24, 0.17);
+      float distance = length(moon);
+      float marks = 0.55 + 0.90 * getNoise(moon * 1.6 + 0.37);
+      color = mix(color, vec3(0.47, 0.49, 0.54) * marks, smoothstep(0.056, 0.036, distance));
+      color += vec3(0.055, 0.065, 0.10) * exp(-distance / 0.10) + vec3(0.014, 0.016, 0.028) * exp(-distance / 0.35);`,
+  },
+  {
+    name: "Dawn", day: 0.85, veil: 0.9, bloom: 0.7,
+    sky: `
+      color = getGradient(p.y, vec3(0.35, 0.33, 0.49), vec3(0.51, 0.41, 0.56), vec3(0.66, 0.49, 0.55), vec3(0.62, 0.51, 0.54));
+      vec2 sun = (p - vec2(right * 0.32, 0.80)) / vec2(1.5, 0.8);
+      color += vec3(0.14, 0.08, 0.03) * exp(-dot(sun, sun) * 5.0);
+      // Mist: long, flat bands that drift past each other.
+      float near = getNoise(vec2(p.x * 0.16 + time * 0.0016, p.y * 0.75));
+      float far = getNoise(vec2(p.x * 0.24 - time * 0.0011, p.y * 1.3 + 0.4));
+      float mist = smoothstep(0.42, 0.72, near) * smoothstep(0.25, 0.85, p.y) + 0.6 * smoothstep(0.45, 0.75, far) * smoothstep(0.1, 0.6, p.y);
+      color = mix(color, vec3(0.70, 0.61, 0.67), 0.42 * min(mist, 1.0));`,
+  },
+  {
+    name: "Sunny", day: 1, veil: 0.95, bloom: 0.7,
+    sky: `
+      color = getGradient(p.y, vec3(0.20, 0.38, 0.62), vec3(0.29, 0.48, 0.69), vec3(0.40, 0.57, 0.72), vec3(0.50, 0.62, 0.71));
+      float distance = length(p - vec2(right - 0.30, 0.19));
+      color += vec3(0.24, 0.19, 0.07) * exp(-distance / 0.16) + vec3(0.10, 0.08, 0.03) * exp(-distance / 0.50);
+      color = mix(color, vec3(0.99, 0.90, 0.66), smoothstep(0.066, 0.044, distance));
+      for (int i = 0; i < 5; i++) {
+        float n = float(i);
+        float width = 0.17 + 0.05 * sin(n * 2.4);
+        vec2 middle = vec2(mod(n * 0.53 + 0.12 + time * (0.0022 + 0.0005 * n), right + 0.8) - 0.4, 0.14 + 0.085 * mod(n * 2.0, 5.0));
+        vec2 q = (p - middle) / vec2(width, width * 0.30);
+        q.y *= q.y > 0.0 ? 1.7 : 1.0; // Flat below.
+        float amount = 1.0 - length(q) + 1.9 * (getNoise(p * 0.8 + vec2(n * 0.31 - time * 0.001, n * 0.17)) - 0.5);
+        float light = clamp(0.62 - 0.40 * q.y + 0.25 * amount, 0.0, 1.0);
+        color = mix(color, mix(vec3(0.58, 0.65, 0.74), vec3(0.86, 0.87, 0.88), light), 0.85 * smoothstep(0.10, 0.75, amount));
+      }`,
+  },
+  {
+    name: "Cloudy", day: 0.95, veil: 0.95, bloom: 0.7,
+    sky: `
+      color = getGradient(p.y, vec3(0.31, 0.34, 0.39), vec3(0.37, 0.40, 0.45), vec3(0.43, 0.46, 0.50), vec3(0.45, 0.47, 0.50));
+      for (int i = 0; i < 4; i++) {
+        float n = float(i);
+        vec2 q = vec2(p.x * (0.40 - 0.05 * n) + time * (0.0011 + 0.0007 * n) + n * 0.37, p.y * (0.62 - 0.05 * n) + n * 0.23);
+        float amount = getNoise(q);
+        // Brighter where it gets thinner toward the light above.
+        float light = clamp(0.5 + 3.2 * (amount - getNoise(q - vec2(0.010, 0.035))), 0.0, 1.0);
+        vec3 cloud = mix(vec3(0.27, 0.30, 0.35), vec3(0.54, 0.56, 0.59), light) + 0.03 * n;
+        color = mix(color, cloud, 0.62 * smoothstep(0.44, 0.68, amount) * (1.0 - 0.35 * p.y));
+      }`,
+  },
+  {
+    name: "Sunset", day: 0.7, veil: 0.9, bloom: 0.75,
+    sky: `
+      color = getGradient(p.y, vec3(0.17, 0.12, 0.30), vec3(0.39, 0.19, 0.38), vec3(0.63, 0.29, 0.34), vec3(0.62, 0.37, 0.28));
+      vec2 way = p - vec2(right * 0.66, 0.70);
+      float distance = length(way);
+      color += vec3(0.26, 0.13, 0.02) * exp(-distance / 0.20) + vec3(0.10, 0.03, 0.0) * exp(-length(way * vec2(0.35, 1.0)) / 0.22);
+      color = mix(color, vec3(1.0, 0.76, 0.42), 0.92 * smoothstep(0.092, 0.066, distance));
+      // Thin streaks of cloud, lit from below.
+      float streaks = getNoise(vec2(p.x * 0.14 + time * 0.0012, p.y * 1.5));
+      float amount = smoothstep(0.47, 0.72, streaks) * smoothstep(0.05, 0.35, p.y) * smoothstep(0.98, 0.70, p.y);
+      color = mix(color, mix(vec3(0.36, 0.17, 0.38), vec3(0.86, 0.42, 0.38), smoothstep(0.25, 0.75, p.y)), 0.55 * amount);`,
+  },
+  {
+    name: "Aurora", day: 0.12, veil: 0.35, bloom: 1,
+    sky: `
+      color = getGradient(p.y, vec3(0.030, 0.034, 0.075), vec3(0.028, 0.042, 0.080), vec3(0.022, 0.040, 0.062), vec3(0.016, 0.024, 0.040));
+      color += getStars(p) * vec3(0.36, 0.40, 0.50) * (1.0 - 0.8 * p.y);
+      // Curtains with a soft lower edge that fade out upward.
+      for (int i = 0; i < 3; i++) {
+        float n = float(i);
+        float edge = 0.34 + 0.13 * n + 0.10 * sin(p.x * (1.9 - 0.3 * n) + time * (0.050 + 0.012 * n) + n * 2.1) +
+          0.22 * (getNoise(vec2(p.x * 0.20 + time * 0.0022 + n * 0.3, time * 0.0010 + n * 0.41)) - 0.5);
+        float up = edge - p.y;
+        float height = 0.20 + 0.10 * sin(p.x * 1.3 + n * 1.7 + time * 0.03);
+        float curtain = smoothstep(-0.055, 0.03, up) * exp(-max(up, 0.0) / height);
+        float rays = 0.45 + 1.1 * texture(noise, vec2(p.x * 0.55 + up * 0.06 + n * 0.2 - time * 0.0016, 0.3 + time * 0.0012 + n * 0.13)).r;
+        float visible = 0.35 + 0.65 * smoothstep(0.35, 0.65, getNoise(vec2(p.x * 0.15 - time * 0.0025, n * 0.3 + 0.1)));
+        vec3 tint = mix(vec3(0.05, 0.42, 0.25), vec3(0.33, 0.13, 0.46), smoothstep(0.02, 0.30, up + 0.05 * n));
+        color += tint * curtain * rays * visible * (0.80 - 0.17 * n);
+      }`,
+  },
+];
+
+const FADE_TIME = 1; // Seconds from one background to the next.
+const BACKGROUND_KEY = "falling-sand-background";
+let selectedBackground = 0;
+try {
+  selectedBackground = Math.max(BACKGROUNDS.findIndex(({ name }) => name === localStorage.getItem(BACKGROUND_KEY)), 0);
+} catch {} // Not allowed in some private windows.
+// How much of each background can be seen. Together always 1.
+const skyShares = Float32Array.from(BACKGROUNDS, (_, i) => (i === selectedBackground ? 1 : 0));
+const sharesBefore = skyShares.slice(); // At the start of the last change.
+let fadeProgress = 1;
+let isSkyOutdated = true; // Its picture has to be drawn again as a whole, see drawSky().
+
+function selectBackground(index) {
+  selectedBackground = index;
+  // It starts with what can be seen right now, also if the last change is not over yet.
+  sharesBefore.set(skyShares);
+  fadeProgress = 0;
+  try {
+    localStorage.setItem(BACKGROUND_KEY, BACKGROUNDS[index].name);
+  } catch {}
+}
+
+function fadeBackgrounds(seconds) {
+  if (fadeProgress === 1) return;
+  fadeProgress = Math.min(fadeProgress + seconds / FADE_TIME, 1);
+  const soft = fadeProgress * fadeProgress * (3 - 2 * fadeProgress); // Starts and ends softly.
+  for (let i = 0; i < skyShares.length; i++) {
+    skyShares[i] = sharesBefore[i] * (1 - soft) + (i === selectedBackground ? soft : 0);
+  }
+  isSkyOutdated = true;
+}
+
+// A value of the current background, or in between while they change.
+function getSkyValue(name) {
+  return BACKGROUNDS.reduce((sum, background, i) => sum + background[name] * skyShares[i], 0);
+}
 // --- Grid ------------------------------------------------------------------
 
-// The grid is created once and never changes. It has the shape of the screen, so
-// it fits exactly in fullscreen. In other windows the picture is only scaled.
+// The grid is created once and never changes. It has the shape of the free area beside the panel
+// when the page is opened. If the window changes later, the picture is only scaled.
 // A cell is at least 2x2 screen pixels. Large screens use a bigger whole number,
 // because the simulation cannot keep up with more cells than this.
 const MIN_CELL_PIXELS = 2;
 const MAX_CELLS = 960 * 540;
+const MIN_AREA = 200; // Pixels, in case the window is still tiny.
 
-function getScreenPixels() {
-  const pixelRatio = Math.max(window.devicePixelRatio, 1);
-  const longSide = Math.max(screen.width, screen.height) * pixelRatio;
-  const shortSide = Math.min(screen.width, screen.height) * pixelRatio;
-  // Some phones report the same width and height no matter how they are held.
-  const isPortrait = screen.orientation
-    ? screen.orientation.type.startsWith("portrait")
-    : screen.height > screen.width;
-  return isPortrait ? [shortSide, longSide] : [longSide, shortSide];
+const canvas = document.getElementById("canvas");
+
+// One canvas pixel for each screen pixel, so the browser never rescales it.
+function getCanvasPixels() {
+  return [canvas.clientWidth, canvas.clientHeight].map((size) => Math.max(Math.round(size * window.devicePixelRatio), 1));
 }
 
-const [screenWidth, screenHeight] = getScreenPixels();
-const cellPixels = Math.max(
-  Math.ceil(Math.sqrt((screenWidth * screenHeight) / MAX_CELLS) - 0.01), MIN_CELL_PIXELS);
-const WIDTH = Math.round(screenWidth / cellPixels);
-const HEIGHT = Math.round(screenHeight / cellPixels);
+const [areaWidth, areaHeight] = getCanvasPixels().map((size) => Math.max(size, MIN_AREA));
+const cellPixels = Math.max(Math.ceil(Math.sqrt((areaWidth * areaHeight) / MAX_CELLS) - 0.01), MIN_CELL_PIXELS);
+const WIDTH = Math.floor(areaWidth / cellPixels);
+const HEIGHT = Math.floor(areaHeight / cellPixels);
 const CELL_COUNT = WIDTH * HEIGHT;
 
 // Speeds, distances and the brush size are given in units, not in cells, so
@@ -3665,6 +3826,16 @@ precision highp sampler2D;
 const vec2 GRID_SIZE = vec2(${WIDTH}, ${HEIGHT});
 const vec2 LIGHT_SIZE = vec2(${lightWidth}, ${lightHeight});
 
+// The current background, see BACKGROUNDS.
+layout(std140) uniform Sky { float day; float veil; float bloom; };
+
+// Light is added to what is behind it. On a bright sky it also has to cover the sky, or its color
+// would get lost. It covers a little more than it adds, which leaves a thin, dark rim.
+vec4 coverSky(vec4 light) {
+  float bright = min(max(light.r, max(light.g, light.b)), 1.0);
+  return vec4(light.rgb, mix(light.a, max(light.a, min(bright * 1.2, 1.0)), day));
+}
+
 // How much resting and falling liquid there is, from the result of step 2. Cells
 // next to something solid count as full, so no gap stays open there.
 float getStill(vec3 amounts) { return amounts.r / max(1.0 - amounts.b, 0.08); }
@@ -3812,11 +3983,13 @@ void main() {
   result = vec4(max(wide.r, 0.62 * thin), wide.g / max(wide.r, 0.004), wide.b / max(wide.g, 0.004), 1.0);
 }`;
 
-const NOISE = `vec2 random(vec2 p) {
+const RANDOM = `vec2 random(vec2 p) {
   vec3 q = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
   q += dot(q, q.yzx + 33.33);
   return fract((q.xx + q.yz) * q.zy);
-}
+}`;
+
+const NOISE = `${RANDOM}
 
 float noise(vec2 p) {
   vec2 i = floor(p);
@@ -4095,8 +4268,8 @@ uniform sampler2D light;
 uniform vec2 view; // Position of the picture in pixels.
 uniform vec2 cellsPerPixel;
 uniform float canvasHeight;
-uniform vec3 backgroundTop;
-uniform vec3 backgroundBottom;
+uniform vec2 canvasSize;
+uniform sampler2D sky;
 uniform sampler2D stonePicture;
 uniform sampler2D noise;
 uniform sampler2D pools;
@@ -4111,7 +4284,9 @@ ${NEW_STONE}
 // drawn here.
 vec4 getGrain(vec4 grain) {
   bool isMark = grain.a < 0.02 || abs(grain.a * 255.0 - ${(STONE + WOOD_BELOW_SAND) / 2}) < 1.9;
-  return isMark ? vec4(0.0) : vec4(grain.rgb * grain.a, grain.a);
+  if (isMark) return vec4(0.0);
+  float cover = min(grain.a * (1.0 + 0.7 * day), 1.0); // Trails are fainter than grains.
+  return vec4(grain.rgb * cover, cover);
 }
 
 vec4 getPixel(vec2 cell) {
@@ -4148,7 +4323,7 @@ vec4 getLiquid(vec2 cell) {
 
   // Falling water is a little clearer, mostly in the middle.
   float falling = clamp(1.0 - still * 1.6, 0.0, 1.0);
-  return vec4(liquid.rgb, coverage * (1.0 - falling * (0.30 - 0.18 * getEdge(drops))));
+  return vec4(liquid.rgb, coverage * (1.0 - falling * (0.30 - 0.18 * getEdge(drops)) * (1.0 - 0.8 * day)));
 }
 
 // Lava: a bright core below dark plates of crust, which drift and change slowly.
@@ -4220,7 +4395,8 @@ void main() {
   vec3 color = liquid.rgb;
   if ((liquid.a < 1.0 || stone.a > 0.0) && grain.a < 1.0) {
     vec3 glow = texture(light, (cell / ${LIGHT_SCALE}.0 + ${LIGHT_MARGIN}.0) / LIGHT_SIZE).rgb;
-    vec3 behind = mix(backgroundTop, backgroundBottom, clamp(cell.y / GRID_SIZE.y, 0.0, 1.0)) + glow;
+    float strength = max(glow.r, max(glow.g, glow.b));
+    vec3 behind = texture(sky, gl_FragCoord.xy / canvasSize).rgb * (1.0 - veil * strength) + glow * bloom;
     color = mix(behind, liquid.rgb, liquid.a);
     // Sand close by lights the stone up in its color.
     color = mix(color, stone.rgb + glow * (1.5 * stone.rgb + 0.10), stone.a);
@@ -4234,6 +4410,42 @@ void main() {
   // A little noise hides the steps between similar dark colors.
   float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   result = vec4(color + (noise - 0.5) / 255.0, 1.0);
+}`;
+
+// The background. It is soft everywhere, so a small picture is enough, see drawSky().
+const getSkyShader = (sky) => `${SHADER_START}
+uniform sampler2D noise;
+uniform vec2 size;
+uniform float time;
+out vec4 result;
+${RANDOM}
+float getNoise(vec2 p) {
+  return 0.55 * texture(noise, p).r + 0.28 * texture(noise, p * 2.03 + 0.31).g + 0.17 * texture(noise, p * 4.1 + 0.73).r;
+}
+
+// A smooth curve from the first to the last color. The others pull on it.
+vec3 getGradient(float y, vec3 top, vec3 high, vec3 low, vec3 bottom) {
+  float up = 1.0 - y;
+  return up * up * up * top + 3.0 * up * up * y * high + 3.0 * up * y * y * low + y * y * y * bottom;
+}
+
+// Few and faint, and they twinkle very slowly.
+float getStars(vec2 p) {
+  vec2 place = mat2(0.82, 0.57, -0.57, 0.82) * p * 21.0; // Turned, so no rows can be seen.
+  vec2 look = random(floor(place) + 7.0);
+  float away = length(fract(place) - 0.12 - 0.76 * random(floor(place))) / 21.0 * size.y;
+  float bright = pow(look.x, 6.0) * step(0.70, look.x);
+  return bright * (0.8 + 0.2 * sin(time * (0.3 + look.y * 0.5) + look.y * 40.0)) * exp(-away * away / (0.45 + 0.55 * look.y));
+}
+
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, size.y - gl_FragCoord.y) / size.y;
+  float right = size.x / size.y;
+  vec3 color = vec3(0.0);
+  ${sky}
+  // The few levels of dark colors must not show up as bands.
+  float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  result = vec4(max(color + (dither - 0.5) / 1023.0, 0.0), 1.0);
 }`;
 
 // Step 5: the outline of the brush, a dark line under a light one. It is visible on
@@ -4283,7 +4495,7 @@ out vec4 result;
 void main() {
   float distance = length(gl_PointCoord * 2.0 - 1.0);
   float shine = clamp(size / unit, 0.0, 1.0) * (1.0 - smoothstep(0.25, 1.0, distance));
-  result = vec4(mix(vec3(1.0, 0.36, 0.06), vec3(1.0, 0.82, 0.45), shine) * shine, shine * 0.5);
+  result = coverSky(vec4(mix(vec3(1.0, 0.36, 0.06), vec3(1.0, 0.82, 0.45), shine) * shine, shine * 0.5));
 }`;
 
 // Fire, steam and smoke: every puff is a soft spot. Where many overlap, they add up to
@@ -4341,8 +4553,8 @@ void main() {
   // Steam and smoke are lit by what glows close by.
   result = vec4(0.0);
   vec2 soft = 0.5 * (puffs.gb + swaying.gb);
-  add(vec3(0.105, 0.105, 0.125) + 0.55 * glow, 0.34 * (1.0 - exp(-1.5 * soft.y)));
-  add(vec3(0.60, 0.67, 0.72) + 0.40 * glow, 0.58 * (1.0 - exp(-1.5 * soft.x)));
+  add(mix(vec3(0.105, 0.105, 0.125), vec3(0.20, 0.20, 0.23), day) + 0.55 * glow, mix(0.34, 0.66, day) * (1.0 - exp(-mix(1.5, 2.4, day) * soft.y)));
+  add(mix(vec3(0.60, 0.67, 0.72), vec3(0.94, 0.96, 0.98), day) + 0.40 * glow, mix(0.58, 0.90, day) * (1.0 - exp(-mix(1.5, 2.6, day) * soft.x)));
 
   // Tall patterns that rise through the fire cut it into tongues.
   float tongues = texture(noise, vec2(p.x / 60.0, (p.y + time * 62.0) / 190.0) + sway * 0.12).r;
@@ -4352,7 +4564,9 @@ void main() {
   float flame = smoothstep(0.02, 0.36, heat);
   vec3 fire = mix(vec3(0.80, 0.13, 0.02), vec3(1.0, 0.42, 0.05), smoothstep(0.06, 0.36, heat));
   fire = mix(fire, vec3(1.0, 0.80, 0.36), 0.92 * smoothstep(0.30, 0.95, heat));
-  add(fire, flame * 0.86);
+  // A dark rim, so flames stand out from a bright sky.
+  add(vec3(0.46, 0.13, 0.04), 0.50 * day * smoothstep(0.02, 0.35, heat));
+  add(fire, flame * mix(0.86, 0.97, day));
   result.rgb += fire * 0.10 * flame;
 
   float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -4400,7 +4614,8 @@ out vec4 result;
 // "color" is what covers the picture and "glow" what is only added to it.
 void show(vec3 color, float alpha, vec3 glow) {
   vec4 puffs = hasPuffs ? textureLod(airPicture, position, 0.0) : vec4(0.0);
-  result = vec4((color * alpha + glow) * (1.0 - puffs.a) + puffs.rgb * alpha, alpha);
+  result = coverSky(vec4(color * alpha + glow, alpha));
+  result.rgb = result.rgb * (1.0 - puffs.a) + puffs.rgb * result.a;
 }
 
 vec3 getEmber(float burnt, float flicker) {
@@ -4659,7 +4874,7 @@ in float across;
 out vec4 result;
 void main() {
   float soft = 1.0 - abs(across);
-  result = vec4(color * soft * soft * (1.0 + 0.6 * soft), 0.3 * max(color.r, max(color.g, color.b)) * soft * soft);
+  result = coverSky(vec4(color * soft * soft * (1.0 + 0.6 * soft), 0.3 * max(color.r, max(color.g, color.b)) * soft * soft));
 }`;
 
 const HEAD_CORNERS = `${GLINT_CORNERS}
@@ -4691,12 +4906,12 @@ void main() {
   float soft = (1.0 - distance) * (1.0 - distance);
   if (white < 0.0) {
     float even = 1.0 - distance * distance;
-    result = vec4(color * even * even, 0.0);
+    result = vec4(color, 3.4 * color.r * day) * even * even;
     return;
   }
   float core = smoothstep(0.40, 0.12, distance);
   float bright = max(color.r, max(color.g, color.b));
-  result = vec4(color * (0.38 * soft + core) + vec3(white * 0.55 * core), 0.8 * core * bright);
+  result = coverSky(vec4(color * (0.38 * soft + core) + vec3(white * 0.55 * core), 0.8 * core * bright));
 }`;
 
 const ROCKET_FRAME = 18; // Width of the square around a rocket, in units.
@@ -4791,6 +5006,7 @@ void main() {
   color = mix(color, color * vec3(0.38, 0.46, 0.58) + vec3(0.0, 0.02, 0.04), state.w);
   color += vec3(0.65, 0.85, 1.0) * state.w * 0.30 * smoothstep(0.30, 0.0, abs(p.x + 0.55));
   cover(color, body);
+  result = coverSky(result);
 }`;
 
 // The light of a burst on sand, water, stone, wood and vines. The air around them stays dark.
@@ -4837,7 +5053,6 @@ void main() {
 
 // --- Rendering: graphics card ----------------------------------------------
 
-const canvas = document.getElementById("canvas");
 const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false });
 let renderer = null; // Everything that lives on the graphics card.
 let effectTime = 0; // Seconds, stands still while paused.
@@ -4887,7 +5102,7 @@ function createTarget(texture) {
 // Every texture keeps its own unit, so nothing has to be bound again later.
 const UNITS = { grid: 0, rows: 1, amounts: 2, liquids: 3, light: 4, pools: 5, waves: 6,
   stoneRows: 7, stones: 8, stoneSurface: 9, stonePicture: 10, woodSurface: 11, noise: 12, air: 13,
-  airPicture: 14, warmth: 15, branches: 16, plantPicture: 17 };
+  airPicture: 14, warmth: 15, branches: 16, plantPicture: 17, sky: 18 };
 const halfWidth = Math.ceil(WIDTH / 2);
 const halfHeight = Math.ceil(HEIGHT / 2);
 
@@ -4911,14 +5126,16 @@ function getScreen(liquid, stone, heat) {
     screen = createProgram(FULL_TARGET, getScreenShader(liquid, stone, heat, isSmall));
     setTextures(screen.program, screen.uniforms);
     gl.uniform1f(screen.uniforms.unit ?? null, UNIT);
-    gl.uniform3fv(screen.uniforms.backgroundTop, toShader([[13, 14, 24]]));
-    gl.uniform3fv(screen.uniforms.backgroundBottom, toShader([[6, 6, 12]]));
     renderer.screens.set(key, screen);
   }
   return screen;
 }
 
 function createRenderer() {
+  const skyValues = gl.createBuffer();
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, skyValues); // The "Sky" of all shaders.
+  gl.bufferData(gl.UNIFORM_BUFFER, 16, gl.DYNAMIC_DRAW);
+  skyPicture.texture = null; // Created again with the right size.
   createTexture(UNITS.grid, gl.RGBA8, WIDTH, HEIGHT, gl.NEAREST);
   createTexture(UNITS.light, gl.RGBA8, lightWidth, lightHeight, gl.LINEAR);
   createTexture(UNITS.pools, gl.RG16F, poolWidth, poolHeight, gl.LINEAR);
@@ -4960,6 +5177,7 @@ function createRenderer() {
     blurColumns: createProgram(FULL_TARGET, BLUR_COLUMNS),
     liquids: createProgram(FULL_TARGET, LIQUID_COLORS),
     warmth: createProgram(FULL_TARGET, WARMTH),
+    skies: BACKGROUNDS.map(({ sky }) => createProgram(FULL_TARGET, getSkyShader(sky))),
     screens: new Map(), // Versions of the last step, see getScreen().
     outline: createProgram(FULL_TARGET, OUTLINE),
     bubbles: createProgram(BUBBLE_CORNERS, BUBBLES),
@@ -4978,7 +5196,8 @@ function createRenderer() {
   // Values that never change.
   for (const { program, uniforms } of [
     renderer.blurRows, renderer.blurColumns, renderer.liquids, renderer.warmth,
-    renderer.stoneRows, renderer.stoneColumns, renderer.stonePicture, renderer.airPicture]) {
+    renderer.stoneRows, renderer.stoneColumns, renderer.stonePicture, renderer.airPicture,
+    ...renderer.skies]) {
     setTextures(program, uniforms);
     if (uniforms.unit) gl.uniform1f(uniforms.unit, UNIT);
   }
@@ -5066,13 +5285,11 @@ canvas.addEventListener("webglcontextrestored", createRenderer);
 // Position of the picture on the canvas, in canvas pixels.
 const view = { x: 0, y: 0, width: 0, height: 0, scale: 1 };
 
-// Fits the picture into the window: as large as possible, centered, and with
+// Fits the picture into the canvas: as large as possible, centered at the lower edge, and with
 // its proportions unchanged. Runs before every frame, so the canvas is always
 // redrawn right after its size has changed. The grid itself is never touched.
 function updateView() {
-  // One canvas pixel for each screen pixel, so the browser never rescales it.
-  const width = Math.max(1, Math.round(canvas.clientWidth * window.devicePixelRatio));
-  const height = Math.max(1, Math.round(canvas.clientHeight * window.devicePixelRatio));
+  const [width, height] = getCanvasPixels();
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
@@ -5081,7 +5298,7 @@ function updateView() {
   view.width = Math.round(WIDTH * view.scale);
   view.height = Math.round(HEIGHT * view.scale);
   view.x = Math.floor((width - view.width) / 2);
-  view.y = Math.floor((height - view.height) / 2);
+  view.y = height - view.height; // The floor is always at the bottom.
 }
 
 function runProgram({ program, uniforms }, target, width, height) {
@@ -5092,11 +5309,67 @@ function runProgram({ program, uniforms }, target, width, height) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
+// Draws all visible backgrounds on top of each other into a small picture. They move so slowly that
+// a part of it in each frame is enough, except while they change.
+const SKY_PIXELS = 480 * 270; // About as many on every screen.
+const SKY_PARTS = 4;
+let nextSkyPart = 0;
+const skyPicture = { texture: null, target: null, width: 0, height: 0 };
+const skyValueData = new Float32Array(4);
+
+function drawSky() {
+  const scale = Math.max(Math.sqrt((canvas.width * canvas.height) / SKY_PIXELS), 1);
+  const width = Math.ceil(canvas.width / scale);
+  const height = Math.ceil(canvas.height / scale);
+  if (skyPicture.texture === null || skyPicture.width !== width || skyPicture.height !== height) {
+    if (skyPicture.texture !== null) {
+      gl.deleteTexture(skyPicture.texture);
+      gl.deleteFramebuffer(skyPicture.target);
+    }
+    skyPicture.texture = createTexture(UNITS.sky, gl.RGB10_A2, width, height, gl.LINEAR);
+    skyPicture.target = createTarget(skyPicture.texture);
+    skyPicture.width = width;
+    skyPicture.height = height;
+    isSkyOutdated = true;
+  }
+  skyValueData.set([getSkyValue("day"), getSkyValue("veil"), getSkyValue("bloom")]);
+  gl.bufferSubData(gl.UNIFORM_BUFFER, 0, skyValueData);
+
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+  const partHeight = Math.ceil(height / SKY_PARTS);
+  if (!isSkyOutdated) {
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, nextSkyPart * partHeight, width, partHeight);
+    nextSkyPart = (nextSkyPart + 1) % SKY_PARTS;
+  }
+  let sum = 0;
+  for (let i = 0; i < BACKGROUNDS.length; i++) {
+    const share = skyShares[i];
+    if (share === 0) continue;
+    sum += share;
+    gl.blendColor(0, 0, 0, share / sum);
+    drawBackground(i, skyPicture.target, width, height);
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  isSkyOutdated = false;
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.disable(gl.BLEND);
+}
+
+function drawBackground(index, target, width, height) {
+  const { program, uniforms } = renderer.skies[index];
+  gl.useProgram(program);
+  gl.uniform2f(uniforms.size, width, height);
+  runProgram(renderer.skies[index], target, width, height);
+}
+
 function drawScreen() {
   updateView();
   if (renderer === null) return;
   const { targets } = renderer;
   gl.bindVertexArray(renderer.emptyShape);
+  drawSky();
 
   uploadTexture(UNITS.light, lightWidth, lightHeight, gl.RGBA, gl.UNSIGNED_BYTE, lightBytes);
   if (hasLiquid) {
@@ -5125,6 +5398,7 @@ function drawScreen() {
   gl.uniform2f(uniforms.view, view.x, view.y);
   gl.uniform2f(uniforms.cellsPerPixel, WIDTH / view.width, HEIGHT / view.height);
   gl.uniform1f(uniforms.canvasHeight, canvas.height);
+  gl.uniform2f(uniforms.canvasSize, canvas.width, canvas.height);
   runProgram(screenProgram, null, canvas.width, canvas.height);
 
   drawPlants();
@@ -5166,7 +5440,9 @@ function updateStone() {
 function drawOutline() {
   const x = view.x + cursor.x * view.scale;
   const y = canvas.height - (view.y + cursor.y * view.scale);
-  const radius = Math.max((brushSize / 2) * view.scale, 4);
+  // Without a brush, a small circle shows where a rocket goes.
+  const size = MATERIALS[selectedMaterial].single ? 6 * UNIT : brushSize;
+  const radius = Math.max((size / 2) * view.scale, 4);
   const reach = Math.ceil(radius + 3);
   gl.bindVertexArray(renderer.emptyShape);
   gl.useProgram(renderer.outline.program);
@@ -5812,6 +6088,7 @@ function pointerToCell(event) {
 canvas.addEventListener("pointerdown", (event) => {
   if (drawingPointer !== null || event.button !== 0) return;
   canvas.setPointerCapture(event.pointerId); // Keep tracking outside the canvas.
+  closeMenu();
   drawingPointer = event.pointerId;
   cursor = pointerToCell(event);
   startStroke();
@@ -5841,15 +6118,21 @@ canvas.addEventListener("pointerleave", () => {
 
 // --- Controls --------------------------------------------------------------
 
+const panel = document.getElementById("panel");
 const materialButtons = document.getElementById("materials");
+const brushControl = document.getElementById("brush");
 const brushInput = document.getElementById("brush-size");
 const brushValue = document.getElementById("brush-value");
+const backgroundButton = document.getElementById("background");
 const pauseButton = document.getElementById("pause");
 const clearButton = document.getElementById("clear");
 const autoButton = document.getElementById("auto");
 const fullscreenButton = document.getElementById("fullscreen");
+const paletteMenu = document.getElementById("palette-menu");
 const paletteButtons = document.getElementById("palettes");
 const paletteName = document.getElementById("palette-name");
+const backgroundMenu = document.getElementById("background-menu");
+const backgroundButtons = document.getElementById("backgrounds");
 const fpsCounter = document.getElementById("fps");
 
 let paused = false;
@@ -5872,18 +6155,88 @@ function createSwatch(background) {
   return swatch;
 }
 
+// Small menus that open next to a button of the panel. Only one at a time.
+const MENU_GAP = 8; // Pixels to the panel and to the edges of the window.
+let openMenu = null; // { menu, button }
+
+function showMenu(menu, button) {
+  closeMenu();
+  openMenu = { menu, button };
+  placeMenu();
+  menu.classList.add("is-open");
+  button.setAttribute("aria-expanded", true);
+}
+
+function closeMenu() {
+  if (openMenu === null) return;
+  openMenu.menu.classList.remove("is-open");
+  openMenu.button.setAttribute("aria-expanded", false);
+  openMenu = null;
+}
+
+function toggleMenu(menu, button) {
+  if (openMenu !== null && openMenu.menu === menu && openMenu.button === button) closeMenu();
+  else showMenu(menu, button);
+}
+
+// To the right of the panel, or above it if it is at the bottom.
+function placeMenu() {
+  if (openMenu === null) return;
+  const { menu, button } = openMenu;
+  const bar = panel.getBoundingClientRect();
+  const { left, top, width, height } = button.getBoundingClientRect();
+  const isBelow = bar.width > bar.height;
+  const x = isBelow ? left + (width - menu.offsetWidth) / 2 : bar.right + MENU_GAP;
+  const y = isBelow ? bar.top - menu.offsetHeight - MENU_GAP : top + (height - menu.offsetHeight) / 2;
+  const keepInside = (value, size, limit) => Math.max(Math.min(value, limit - size - MENU_GAP), MENU_GAP);
+  menu.style.left = `${keepInside(x, menu.offsetWidth, window.innerWidth)}px`;
+  menu.style.top = `${keepInside(y, menu.offsetHeight, window.innerHeight)}px`;
+}
+
+window.addEventListener("resize", placeMenu);
+panel.addEventListener("scroll", placeMenu);
+
+// Dark colors get lighter, so that every icon can be seen on the panel.
+function getIconColors(id) {
+  if (id === EMPTY) return [[214, 218, 232], [150, 156, 178]];
+  const { colors } = MATERIALS[id];
+  const gain = Math.max(190 / Math.max(...colors.flat()), 1);
+  return colors.map((color) => color.map((value) => Math.min(Math.round(value * gain), 255)));
+}
+
+function createIcon(id) {
+  const { colors, icon } = MATERIALS[id];
+  const element = document.createElement("span");
+  element.className = "icon";
+  // Materials without their own colors show the palette.
+  element.style.background = colors ? toCssGradient(getIconColors(id)) : "var(--palette)";
+  element.style.clipPath = icon ? `path(evenodd, "${icon}")` : "circle(9px)";
+  return element;
+}
+
 function addMaterialButton(id) {
-  const { name, colors } = MATERIALS[id];
+  const { name, colors, palette, single } = MATERIALS[id];
+  const hasPalette = !colors || palette === true;
   const button = document.createElement("button");
   button.type = "button";
-  // Materials without their own colors show the palette, see style.css.
-  button.append(createSwatch(colors ? toCssGradient(colors) : "var(--palette)"), name);
-  button.addEventListener("click", () => {
+  button.append(createIcon(id), name);
+  if (hasPalette) {
+    button.classList.add("has-menu");
+    button.setAttribute("aria-expanded", false);
+    button.setAttribute("aria-controls", paletteMenu.id);
+  }
+  const select = () => {
     selectedMaterial = id;
     selectButton(button);
+    brushControl.hidden = single !== undefined;
+  };
+  button.addEventListener("click", () => {
+    select();
+    if (hasPalette) toggleMenu(paletteMenu, button);
+    else closeMenu();
   });
   materialButtons.append(button);
-  if (id === selectedMaterial) selectButton(button);
+  if (id === selectedMaterial) select();
 }
 
 function addPaletteButton(index) {
@@ -5908,6 +6261,55 @@ for (let id = 1; id < MATERIALS.length; id++) if (!MATERIALS[id].hidden) addMate
 addMaterialButton(EMPTY);
 for (let index = 0; index < PALETTES.length; index++) addPaletteButton(index);
 
+// Each preview is a small picture of the background itself.
+const PREVIEW_WIDTH = 224;
+const PREVIEW_HEIGHT = 132;
+
+function addBackgroundButton(index) {
+  const { name } = BACKGROUNDS[index];
+  const button = document.createElement("button");
+  const preview = document.createElement("canvas");
+  preview.width = PREVIEW_WIDTH;
+  preview.height = PREVIEW_HEIGHT;
+  button.type = "button";
+  button.append(preview, name);
+  button.addEventListener("click", () => {
+    selectBackground(index);
+    selectButton(button);
+  });
+  backgroundButtons.append(button);
+  if (index === selectedBackground) selectButton(button);
+}
+for (let index = 0; index < BACKGROUNDS.length; index++) addBackgroundButton(index);
+
+function drawPreviews() {
+  if (renderer === null) return;
+  const texture = createTexture(UNITS.sky, gl.RGBA8, PREVIEW_WIDTH, PREVIEW_HEIGHT, gl.LINEAR);
+  const target = createTarget(texture);
+  const image = new ImageData(PREVIEW_WIDTH, PREVIEW_HEIGHT);
+  const rows = new Uint8Array(image.data.length);
+  const rowSize = PREVIEW_WIDTH * 4;
+  gl.bindVertexArray(renderer.emptyShape);
+  [...backgroundButtons.children].forEach((button, index) => {
+    drawBackground(index, target, PREVIEW_WIDTH, PREVIEW_HEIGHT);
+    gl.readPixels(0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, rows);
+    // The first row is the lowest one.
+    for (let y = 0; y < PREVIEW_HEIGHT; y++) {
+      image.data.set(rows.subarray(y * rowSize, (y + 1) * rowSize), (PREVIEW_HEIGHT - 1 - y) * rowSize);
+    }
+    button.firstChild.getContext("2d").putImageData(image, 0, 0);
+  });
+  gl.deleteTexture(texture);
+  gl.deleteFramebuffer(target);
+  gl.activeTexture(gl.TEXTURE0 + UNITS.sky); // It has used this place.
+  gl.bindTexture(gl.TEXTURE_2D, skyPicture.texture);
+}
+
+backgroundButton.addEventListener("click", () => {
+  drawPreviews();
+  toggleMenu(backgroundMenu, backgroundButton);
+});
+
 function updateBrushSize() {
   brushSize = Number(brushInput.value) * UNIT;
   brushValue.textContent = brushInput.value;
@@ -5917,7 +6319,9 @@ updateBrushSize(); // Browsers may restore the old slider position on reload.
 
 pauseButton.addEventListener("click", () => {
   paused = !paused;
-  pauseButton.textContent = paused ? "Resume" : "Pause";
+  pauseButton.lastElementChild.textContent = paused ? "Play" : "Pause";
+  pauseButton.title = paused ? "Play" : "Pause";
+  pauseButton.setAttribute("aria-pressed", paused);
 });
 
 clearButton.addEventListener("click", clearGrid);
@@ -5930,6 +6334,10 @@ autoButton.addEventListener("click", () => {
 
 window.addEventListener("keydown", (event) => {
   if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "Escape" && openMenu !== null) {
+    openMenu.button.focus();
+    closeMenu();
+  }
   if (event.key.toLowerCase() === "f") fpsCounter.hidden = !fpsCounter.hidden;
 });
 
@@ -5947,7 +6355,7 @@ document.addEventListener("fullscreenchange", () => {
   fullscreenButton.setAttribute("aria-label", label);
 });
 
-// The toolbar and the cursor fade out when nobody uses them.
+// The cursor and the outline of the brush disappear when nobody uses them.
 const IDLE_DELAY = 3000; // Milliseconds.
 let isIdle = false;
 let idleTimer = 0;
@@ -5957,16 +6365,16 @@ function setIdle(value) {
   document.body.classList.toggle("idle", value);
 }
 
-function showControls() {
+function showCursor() {
   setIdle(false);
   clearTimeout(idleTimer);
   idleTimer = setTimeout(setIdle, IDLE_DELAY, true);
 }
 
 for (const type of ["pointermove", "pointerdown", "keydown", "focusin"]) {
-  window.addEventListener(type, showControls);
+  window.addEventListener(type, showCursor);
 }
-showControls();
+showCursor();
 
 // --- Main loop -------------------------------------------------------------
 
@@ -6022,6 +6430,7 @@ function frame(now) {
     rockets.length > 0 || glintCount > 0) && !paused);
   quietFrames = isActive || drawingPointer !== null ? 0 : quietFrames + 1;
   if (quietFrames < 180) renderGrid(elapsed / STEP_TIME);
+  fadeBackgrounds(elapsed / 1000);
   drawScreen();
 }
 

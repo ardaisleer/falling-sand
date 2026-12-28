@@ -43,23 +43,38 @@ Steam, smoke and embers have no button. They appear when materials react:
 
 ## Controls
 
+The panel on the left holds all buttons. On an upright phone, it is a strip at the bottom that
+scrolls sideways. It never covers the simulation.
+
 | Control | What it does |
 | --- | --- |
 | Click or touch and drag | Draw with the selected material. Hold still to keep pouring. |
+| Sand, Firework | Select the material and choose its colors in a small menu. |
 | Eraser | Remove anything. The part of a vine above a cut withers. |
-| Colored circles | Choose the colors of new sand. |
-| Brush | Set the brush size. |
+| Brush | Set the brush size. Fireworks do not need it. |
+| Background | Choose what is behind the simulation. |
 | Auto | Let streams of sand pour by themselves. |
-| Pause / Resume | Stop and continue. You can still draw while it is paused. |
+| Pause / Play | Stop and continue. You can still draw while it is paused. |
 | Clear | Empty the screen. |
-| Corners icon | Enter or leave fullscreen. |
+| Full | Enter or leave fullscreen. |
 | F key | Show or hide the FPS counter. |
+
+The simulation gets the size of the window when the page opens. If you resize the window later,
+the picture is only scaled. Reload the page to fill the new size.
 
 Bursts never flash the whole screen. When many rockets are lit at once, they burst one after
 the other, less than three per second.
 
-The toolbar fades out after three seconds. Move the mouse, touch the screen or press a
-key to bring it back.
+## Backgrounds
+
+- **Night**: dark, with faint stars and a soft moon. This is the default.
+- **Dawn**: pink and lilac, with light mist.
+- **Sunny**: blue sky, a warm sun and a few small clouds.
+- **Cloudy**: layers of gray clouds that drift slowly.
+- **Sunset**: orange, pink and purple, with a low sun.
+- **Aurora**: a dark sky with slow green and purple waves.
+
+They only change the look, never the simulation. Your choice is remembered for the next visit.
 
 ## Add a material
 
@@ -77,6 +92,7 @@ The main properties:
 - `spray`: how much the brush pours. Leave it out to draw a solid shape.
 - `drops`: use this instead of `spray` for single things, like seeds.
 - `update`: how it moves, `updatePowder` or `updateLiquid`. Leave it out if it never moves.
+- `icon`: the shape on its button, as an SVG path. Leave it out for a circle.
 
 To make it react with something, add a line to the `REACTIONS` table right below. For
 example, this lets lava slowly melt walls:
@@ -85,4 +101,5 @@ example, this lets lava slowly melt walls:
 { when: "Lava", meets: "Wall", chance: 0.001, otherInto: "Lava" },
 ```
 
-The comments above both lists explain all other options.
+The comments above both lists explain all other options. Backgrounds work the same way: each one is
+an entry in the `BACKGROUNDS` list.
