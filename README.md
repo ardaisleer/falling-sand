@@ -20,6 +20,9 @@ to install or build.
 - **Seed** falls like sand, a few with each click. In water it sprouts and becomes a glowing
   vine. The vine drinks the water it touches, climbs along walls and wood, and opens neon
   flowers. When the water runs out, it waits for more.
+- **Firework** is a small rocket, one with each click. Light its fuse with fire, lava or sparks.
+  It rises and bursts into a ball, a ring, a willow, a heart or a spiral in the colors of the
+  sand palette. Some of its sparks come down as real sand.
 
 Steam, smoke and embers have no button. They appear when materials react:
 
@@ -33,6 +36,9 @@ Steam, smoke and embers have no button. They appear when materials react:
 | Water touches a vine | The vine drinks it and grows, until it has reached its full size. |
 | Fire, embers or lava touch a vine | Fire races along the whole plant and leaves glowing embers and thin smoke. |
 | Sand or water falls onto a vine | It slows down and flows around the stems. |
+| Fire, embers, lava or sparks touch a firework | Its fuse burns for about a second, then it takes off. It also lights other rockets nearby. |
+| A rocket hits a wall or wood | It bursts there. The burst pushes loose sand and water a little, but it breaks nothing and sets nothing on fire. |
+| Water touches a firework | The fuse goes out. It works again when it is dry. |
 | Steam cools down | It fades, and sometimes turns back into drops of water. |
 
 ## Controls
@@ -48,6 +54,9 @@ Steam, smoke and embers have no button. They appear when materials react:
 | Clear | Empty the screen. |
 | Corners icon | Enter or leave fullscreen. |
 | F key | Show or hide the FPS counter. |
+
+Bursts never flash the whole screen. When many rockets are lit at once, they burst one after
+the other, less than three per second.
 
 The toolbar fades out after three seconds. Move the mouse, touch the screen or press a
 key to bring it back.

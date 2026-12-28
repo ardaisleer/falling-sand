@@ -179,7 +179,7 @@ button[hidden] {
 }
 
 /* Without the two labels, everything still fits in one row on a laptop. */
-@media (max-width: 1500px) {
+@media (max-width: 1690px) {
   .palette-name,
   .brush-label {
     display: none;
@@ -198,18 +198,48 @@ button[hidden] {
   }
 }
 
-@media (max-width: 1340px) {
+@media (max-width: 1440px) {
   #materials button,
   .brush + .group button {
+    gap: 6px;
     padding: 0 6px;
   }
 
   .palette button {
-    width: 28px;
+    width: 27px;
   }
 
   .toolbar {
-    column-gap: 14px;
+    column-gap: 12px;
+  }
+}
+
+@media (max-width: 1340px) {
+  #materials button,
+  .brush + .group button {
+    padding: 0 5px;
+  }
+
+  .brush + .group .pause {
+    width: 62px;
+  }
+
+  .palette button {
+    width: 23px;
+  }
+
+  .palette .swatch {
+    width: 16px;
+    height: 16px;
+  }
+
+  .toolbar {
+    padding: 8px 10px;
+    column-gap: 10px;
+  }
+
+  .brush input {
+    width: 84px;
   }
 }
 
@@ -225,7 +255,7 @@ button[hidden] {
 
   /* The swatch goes above a small label, so all materials fit in one row. */
   #materials button {
-    flex: 1;
+    flex: auto;
     flex-direction: column;
     gap: 5px;
     height: 44px;

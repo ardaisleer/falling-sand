@@ -19,6 +19,8 @@
 //   spray    Brush output. Leave out to draw a solid shape instead.
 //   drops    Instead of spray, for single things like seeds: how many a click brings. More
 //            follow slowly while the button is held.
+//   single   Instead of spray, for things like rockets: a click brings exactly one. Dragging brings
+//            more, this many units apart.
 //   splash   Chance (0 to 1) that a particle bounces after a hard landing.
 //   spread   Liquids only: how far they can flow sideways per step.
 //   flow     Liquids only: below 1 for thick, slow ones.
@@ -97,6 +99,11 @@ const MATERIALS = [
   // These two never fill a cell. See "Vines" below.
   { name: "Vine", colors: [[60, 255, 100], [24, 190, 74]], density: 0, hidden: true },
   { name: "Burning Vine", colors: [[255, 150, 40], [230, 70, 14]], density: 0, lifetime: 2.6, hidden: true },
+  // These never fill a cell either. See "Fireworks" below. Their real colors come from the palette.
+  { name: "Firework", colors: [[255, 82, 160], [118, 92, 255]], density: 0, single: 26 },
+  { name: "Lit Firework", colors: [[255, 196, 70], [255, 92, 18]], density: 0, hidden: true },
+  { name: "Wet Firework", colors: [[110, 140, 170], [70, 90, 120]], density: 0, lifetime: 2.5, hidden: true },
+  { name: "Spark", colors: [[255, 220, 150], [255, 140, 40]], density: 0, hidden: true },
 ];
 
 // --- Reactions -------------------------------------------------------------
@@ -154,6 +161,21 @@ const REACTIONS = [
   { when: "Burning Vine", meets: NOTHING, chance: 0.002, adds: "Smoke" },
   { when: "Fire", meets: "Seed", chance: 0.1, reach: 2, otherInto: "Fire" },
   { when: "Lava", meets: "Seed", chance: 0.1, otherInto: "Fire" },
+
+  // Fire, lava and sparks light the fuse of a firework, and it lights others nearby. Water puts
+  // it out until it is dry again. Sparks have no other entries, so wood and vines are safe.
+  { when: "Fire", meets: "Firework", chance: 0.5, reach: 3, otherInto: "Lit Firework" },
+  { when: "Embers", meets: "Firework", chance: 0.5, reach: 3, otherInto: "Lit Firework" },
+  { when: "Burning Vine", meets: "Firework", chance: 0.5, reach: 4, otherInto: "Lit Firework" },
+  { when: "Lava", meets: "Firework", chance: 0.2, otherInto: "Lit Firework" },
+  { when: "Spark", meets: "Firework", chance: 0.5, reach: 3, otherInto: "Lit Firework" },
+  { when: "Lit Firework", meets: "Firework", chance: 0.08, reach: 32, otherInto: "Lit Firework" },
+  { when: "Lit Firework", meets: "Water", chance: 0.4, turnsInto: "Wet Firework", adds: "Steam" },
+  { when: "Firework", meets: "Water", chance: 0.2, turnsInto: "Wet Firework" },
+  { when: "Wet Firework", meets: "Water", chance: 0.2, turnsInto: "Wet Firework" },
+  { when: "Wet Firework", chance: 0.1, ends: true, turnsInto: "Firework" },
+  // The other sparks of a burst just fade out.
+  { when: "Spark", chance: 0.3, ends: true, turnsInto: "Sand" },
 
   // How puffs end.
   { when: "Fire", chance: 0.16, ends: true, turnsInto: "Smoke" },
@@ -370,6 +392,7 @@ function clearGrid() {
   puffCount = 0;
   puffsOfKind.fill(0);
   clearPlants();
+  clearFireworks();
   hasStone = false; // Set again as soon as they are drawn.
   hasLava = false;
   awakeNext.fill(1);
@@ -1061,6 +1084,7 @@ function step() {
   updateSparks();
   growPlants();
   lightTips();
+  updateFireworks();
 }
 
 // --- Reactions between cells -----------------------------------------------
@@ -1133,9 +1157,9 @@ function react(x, y, index, id) {
       break; // The other cell may have changed too.
     }
   }
-  // A stem can also run through the cell itself.
-  if (stemNode[index] !== 0) {
-    const reactions = reactionsOfPair[id * MATERIALS.length + getStem(index)];
+  // A stem or a rocket can also be in the cell itself.
+  if (stemNode[index] !== 0 || rocketMarks[index] !== 0) {
+    const reactions = reactionsOfPair[id * MATERIALS.length + getGuest(index)];
     if (reactions !== null && Math.random() < reactions[0].chance) applyReaction(reactions[0], x, y, x, y);
   }
   reactFar(x, y, id);
@@ -1186,6 +1210,10 @@ function transform(x, y, id) {
   if (id === VINE || id === BURNING_VINE) {
     if (id === VINE) sprout(x, y);
     else igniteAt(x, y);
+    return;
+  }
+  if (id === LIT_FIREWORK) {
+    lightRocketAt(x, y);
     return;
   }
   if (id === EMPTY || MATERIALS[id].air) {
@@ -1621,6 +1649,7 @@ function updateSparks() {
     const x = Math.floor(spark.x);
     const y = Math.floor(spark.y);
     if (spark.age >= 1 || !isInside(x, y) || cells[y * WIDTH + x] !== EMPTY) sparks.splice(i, 1);
+    else touchCell(SPARK, x, y);
   }
 }
 
@@ -1698,13 +1727,14 @@ function getCrowd(x, y) {
   return isInside(x, y) ? crowd[getCrowdCell(x, y)] : CROWD_LIMIT;
 }
 
-// What a cell holds for reactions: a stem if there is one and nothing covers it.
+// What a cell holds for reactions: a rocket or a stem if there is one and nothing covers it.
 function getContent(index) {
-  if (cells[index] !== EMPTY || stemNode[index] === 0) return cells[index];
-  return getStem(index);
+  if (cells[index] !== EMPTY || (stemNode[index] === 0 && rocketMarks[index] === 0)) return cells[index];
+  return getGuest(index);
 }
 
-function getStem(index) {
+function getGuest(index) {
+  if (rocketMarks[index] !== 0) return rocketSlots[rocketMarks[index]].id;
   if (stemNode[index] === 0) return EMPTY;
   const state = nodeState[stemNode[index] - 1];
   return state === ALIVE ? VINE : state === BURNING ? BURNING_VINE : EMPTY;
@@ -2268,6 +2298,597 @@ function lightTips() {
 }
 
 const TIP_COLOR = [150, 255, 130];
+
+// --- Fireworks -------------------------------------------------------------
+
+// Rockets and their sparks are not part of the grid, so sand and water move as if they were not
+// there. A rocket only marks the cells it covers while it waits, so fire and lava can touch it.
+const FIREWORK = findMaterial("Firework");
+const LIT_FIREWORK = findMaterial("Lit Firework");
+const WET_FIREWORK = findMaterial("Wet Firework");
+const SPARK = findMaterial("Spark");
+const ROCKET_SPACING = MATERIALS[FIREWORK].single * UNIT;
+
+const MAX_ROCKETS = 80;
+const ROCKET_HEIGHT = 10 * UNIT; // Cells.
+const ROCKET_SIDE = 1.3 * UNIT;
+const FUSE_TIME = 1; // Seconds.
+const RISE_SPEED = 170 * UNIT; // Cells per second, on average.
+const MAX_FLIGHT = 4.2; // Seconds.
+// Bursts never follow each other faster than this, no matter how many rockets there are. More than
+// three flashes per second can be harmful to some people.
+const BURST_GAP = 0.36; // Seconds.
+
+// "id" is Firework, Lit Firework or Wet Firework. "x" and "y" are the middle of its lower end.
+const rockets = [];
+const rocketSlots = new Array(MAX_ROCKETS + 1).fill(null); // By the mark they leave in "rocketMarks".
+const rocketMarks = new Uint8Array(CELL_COUNT);
+let lastBurst = -1; // Time.
+let lastArrival = -1; // The latest planned burst of all rockets that are in the air.
+
+function clearFireworks() {
+  rockets.length = 0;
+  rocketSlots.fill(null);
+  rocketMarks.fill(0);
+  glintCount = 0;
+  burstLights.length = 0;
+  lastArrival = -1;
+}
+
+// Rockets can stand in the air and in liquids.
+function hasRocketRoom(x, y) {
+  for (let height = 1; height <= ROCKET_HEIGHT; height += UNIT) {
+    if (!isOpenForPuffs(Math.floor(x), Math.floor(y - height))) return false;
+  }
+  return true;
+}
+
+// Puts a rocket around the cursor, or on top of what is there if that is not far.
+function placeRocket(centerX, centerY) {
+  const slot = rocketSlots.indexOf(null, 1);
+  if (slot < 0 || !isInside(Math.floor(centerX), Math.floor(centerY))) return;
+  const x = Math.min(Math.max(centerX, 2 * ROCKET_SIDE), WIDTH - 2 * ROCKET_SIDE);
+  let y = Math.min(Math.max(centerY + ROCKET_HEIGHT / 2, ROCKET_HEIGHT + 1), HEIGHT);
+  const highest = Math.max(y - 40 * UNIT, ROCKET_HEIGHT + 1);
+  while (y > highest && !hasRocketRoom(x, y)) y--;
+  if (!hasRocketRoom(x, y)) return;
+  const rocket = {
+    id: FIREWORK, slot, x, y, speedX: 0, speedY: 0, angle: 0, spin: 0, lean: randomSpread() * 0.07,
+    palette: selectedPalette, phase: Math.random(), start: effectTime, time: 0, flight: null, isReady: false,
+    left: 0, top: 0,
+  };
+  rockets.push(rocket);
+  rocketSlots[slot] = rocket;
+  markRocket(rocket);
+}
+
+function markRocket(rocket) {
+  rocket.left = Math.floor(rocket.x - ROCKET_SIDE);
+  rocket.top = Math.floor(rocket.y - ROCKET_HEIGHT);
+  fillMarks(rocket, 0, rocket.slot);
+}
+
+// Replaces one mark with another, and wakes up what is there, because it may react now.
+function fillMarks({ left, top }, from, to) {
+  for (let y = Math.max(top, 0); y < Math.min(top + ROCKET_HEIGHT, HEIGHT); y++) {
+    for (let x = Math.max(left, 0); x <= Math.min(left + 2 * ROCKET_SIDE, WIDTH - 1); x++) {
+      if (rocketMarks[y * WIDTH + x] !== from) continue;
+      rocketMarks[y * WIDTH + x] = to;
+      wake(x, y);
+    }
+  }
+}
+
+function removeRocket(rocket) {
+  fillMarks(rocket, rocket.slot, 0);
+  rocketSlots[rocket.slot] = null;
+  rockets.splice(rockets.indexOf(rocket), 1);
+}
+
+// Removes everything inside of a circle.
+function eraseRockets(centerX, centerY, radius) {
+  for (const rocket of [...rockets]) {
+    const nearestY = Math.min(Math.max(centerY, rocket.y - ROCKET_HEIGHT), rocket.y);
+    if (Math.hypot(rocket.x - centerX, nearestY - centerY) < radius + ROCKET_SIDE) removeRocket(rocket);
+  }
+}
+
+function changeRocket(rocket, id) {
+  if (rocket.flight !== null) return;
+  rocket.id = id;
+  rocket.time = 0;
+  fillMarks(rocket, rocket.slot, rocket.slot);
+}
+
+function lightRocketAt(x, y) {
+  const rocket = rocketSlots[rocketMarks[y * WIDTH + x]];
+  if (rocket !== null && rocket.id === FIREWORK) changeRocket(rocket, LIT_FIREWORK);
+}
+
+function updateFireworks() {
+  for (const rocket of [...rockets]) {
+    if (rocket.flight !== null) {
+      fly(rocket);
+      continue;
+    }
+    dropRocket(rocket);
+    rocket.time += 1 / 60;
+    if ((stepCount + rocket.slot) % TURNS[rocket.id] === 0) reactRocket(rocket);
+    if (rocket.id !== LIT_FIREWORK) continue;
+    burnFuse(rocket);
+    if (rocket.time > FUSE_TIME * (0.9 + 0.2 * rocket.phase)) launch(rocket);
+  }
+
+  // Those that wait for the longest time burst first.
+  if (effectTime - lastBurst >= BURST_GAP) {
+    let next = null;
+    for (const rocket of rockets) {
+      if (rocket.isReady && (next === null || rocket.flight.end < next.flight.end)) next = rocket;
+    }
+    if (next !== null) {
+      lastBurst = effectTime;
+      removeRocket(next);
+      burst(next);
+    }
+  }
+  updateGlints();
+  updateBurstLights();
+}
+
+// True if a rocket can stand on this cell. Falling grains and liquids do not hold it.
+function holdsRocket(x, y) {
+  if (y >= HEIGHT) return true;
+  if (!isInside(x, y)) return false;
+  const index = y * WIDTH + x;
+  const id = cells[index];
+  return isSolid(id) || (IS_GRAIN[id] !== 0 && grounded[index] !== 0);
+}
+
+// Rockets sink slowly through the air and even slower through liquids.
+function dropRocket(rocket) {
+  const x = Math.floor(rocket.x);
+  const y = Math.floor(rocket.y);
+  const holds = (row) => holdsRocket(x, row) || holdsRocket(x - Math.round(UNIT), row) || holdsRocket(x + Math.round(UNIT), row);
+  let isResting = holds(y);
+  if (isResting) {
+    if (rocket.speedY > 0) rocket.spin += randomSide() * 0.05 * (rocket.speedY / UNIT);
+    rocket.speedY = 0;
+    rocket.speedX *= 0.8;
+    // A little sand lifts it. Much sand covers it.
+    if (holdsRocket(x, y - 1) && hasRocketRoom(rocket.x, rocket.y - 4 * UNIT)) rocket.y -= 0.2 * UNIT;
+  } else {
+    const isWet = IS_LIQUID[cells[Math.max(y - 1, 0) * WIDTH + x]] !== 0;
+    rocket.speedY += ((isWet ? 0.2 : 0.95) * UNIT - rocket.speedY) * (isWet ? 0.12 : 0.035);
+    const goal = rocket.y + rocket.speedY;
+    while (rocket.y < goal && !isResting) {
+      rocket.y = Math.min(Math.floor(rocket.y) + 1, goal);
+      isResting = holds(Math.floor(rocket.y));
+    }
+    rocket.speedX *= 0.95;
+  }
+
+  // They keep a little distance from each other.
+  for (const other of rockets) {
+    const distance = rocket.x - other.x;
+    if (other === rocket || other.flight !== null || Math.abs(distance) > 4 * UNIT) continue;
+    if (Math.abs(rocket.y - other.y) > ROCKET_HEIGHT) continue;
+    rocket.speedX += (distance > 0 || (distance === 0 && rocket.slot > other.slot) ? 0.04 : -0.04) * UNIT;
+  }
+  const nextX = rocket.x + rocket.speedX;
+  const side = nextX + Math.sign(rocket.speedX) * ROCKET_SIDE;
+  if (side >= 0 && side < WIDTH && hasRocketRoom(side, rocket.y - UNIT)) rocket.x = nextX;
+  else rocket.speedX = 0;
+
+  // It swings a little while it falls and after it has landed.
+  const lean = isResting ? rocket.lean : rocket.lean + 0.14 * Math.sin(effectTime * 2.6 + rocket.phase * 6);
+  rocket.spin = rocket.spin * 0.9 + (lean - rocket.angle) * 0.03;
+  rocket.angle += rocket.spin;
+
+  if (Math.floor(rocket.x - ROCKET_SIDE) !== rocket.left || Math.floor(rocket.y - ROCKET_HEIGHT) !== rocket.top) {
+    fillMarks(rocket, rocket.slot, 0);
+    markRocket(rocket);
+  } else if ((stepCount + rocket.slot) % 30 === 0) fillMarks(rocket, 0, rocket.slot);
+}
+
+// Does what is in the table of reactions, from the side of the rocket.
+function reactRocket(rocket) {
+  const { id } = rocket;
+  // A few random places on the rocket. The first one with something to react to counts.
+  let x = 0;
+  let y = 0;
+  let reactions = null;
+  for (let i = 0; i < 10 && reactions === null; i++) {
+    x = Math.min(Math.max(Math.floor(rocket.x + randomSpread() * (ROCKET_SIDE + UNIT)), 0), WIDTH - 1);
+    y = Math.max(Math.floor(rocket.y - Math.random() * ROCKET_HEIGHT), 0);
+    reactions = reactionsOfPair[id * MATERIALS.length + cells[y * WIDTH + x]];
+  }
+  const hasEnded = rocket.time * 60 >= LIFETIME[id];
+  for (const reaction of [...(reactions ?? []), ...ownReactions[id]]) {
+    if (reaction.ends && !hasEnded || Math.random() >= reaction.chance) continue;
+    applyReaction(reaction, x, y, x, y);
+    if (reaction.turnsInto < 0) continue;
+    changeRocket(rocket, reaction.turnsInto);
+    return;
+  }
+  // Rockets are too thin to be found by chance at a distance, so all of them are checked.
+  const { reach, byOther } = farReactions[id];
+  if (byOther[FIREWORK] === null) return;
+  for (const other of rockets) {
+    if (other.id !== FIREWORK || Math.hypot(other.x - rocket.x, other.y - rocket.y) > reach) continue;
+    if (Math.random() < byOther[FIREWORK].chance) changeRocket(other, byOther[FIREWORK].otherInto);
+  }
+}
+
+// The way from the rocket to the end of its fuse, in units. The shader uses the same curve.
+const FUSE = [[0, 3.4], [0.3, 1.2], [2.6, 2.6]];
+
+function burnFuse(rocket) {
+  const part = Math.max(1 - rocket.time / FUSE_TIME, 0);
+  const along = (axis) => (1 - part) ** 2 * FUSE[0][axis] + 2 * part * (1 - part) * FUSE[1][axis] + part ** 2 * FUSE[2][axis];
+  const right = along(0) * UNIT;
+  const up = along(1) * UNIT;
+  const x = rocket.x + right * Math.cos(rocket.angle) + up * Math.sin(rocket.angle);
+  const y = rocket.y + right * Math.sin(rocket.angle) - up * Math.cos(rocket.angle);
+  addColor(lightPulses, rocket.x, Math.max(rocket.y - UNIT, 0), FUSE_COLOR, 0.02);
+  if (Math.random() > 0.3) return;
+  const angle = Math.random() * Math.PI * 2;
+  addGlint({ x, y, speedX: Math.cos(angle) * 22 * UNIT, speedY: (Math.sin(angle) * 22 - 6) * UNIT, life: randomBetween(0.2, 0.45),
+    trail: 0.06, drag: 4, drift: 30 * UNIT, size: 0.55 * UNIT, color: FUSE_COLOR });
+}
+
+const FUSE_COLOR = [255, 186, 92];
+
+// The time of the burst is planned before the start, so rockets that are lit together arrive one
+// after the other. If there are too many, the last ones keep their fuse glowing for a little longer.
+function launch(rocket) {
+  const top = HEIGHT * randomBetween(0.12, 0.34);
+  const height = Math.max(rocket.y - Math.max(Math.min(top, rocket.y - 60 * UNIT), 26 * UNIT), 0);
+  const end = Math.max(effectTime + 0.65 + height / RISE_SPEED, lastArrival + BURST_GAP);
+  if (end > effectTime + MAX_FLIGHT) return;
+  lastArrival = end;
+  const reach = randomSpread() * 0.13 * height;
+  rocket.flight = {
+    start: effectTime, end, x: rocket.x, y: rocket.y, height,
+    reach: Math.min(Math.max(rocket.x + reach, 12 * UNIT), WIDTH - 12 * UNIT) - rocket.x,
+    sway: randomBetween(2, 4) * randomSide() * UNIT, turns: randomBetween(5, 8.5), smokeless: 0,
+  };
+  fillMarks(rocket, rocket.slot, 0);
+  for (let i = 0; i < 14; i++) {
+    addGlint({ x: rocket.x, y: rocket.y - UNIT, speedX: randomSpread() * 85 * UNIT, speedY: -Math.random() * 26 * UNIT,
+      life: randomBetween(0.35, 0.8), trail: 0.1, drag: 5, drift: 26 * UNIT, size: 0.6 * UNIT, color: FUSE_COLOR });
+  }
+}
+
+// Where a rocket is at a part of its flight (0 to 1). It starts and arrives slowly.
+function getFlightPlace({ x, y, height, reach, sway, turns }, part) {
+  const eager = (part * part * 1.12) / (part + 0.12);
+  const way = 1 - (1 - eager) ** 1.75;
+  return [x + reach * way + Math.sin(way * turns) * sway * way, y - height * way];
+}
+
+function fly(rocket) {
+  const { flight } = rocket;
+  const startY = rocket.y;
+  if (!rocket.isReady) {
+    const [nextX, nextY] = getFlightPlace(flight, Math.min((effectTime - flight.start) / (flight.end - flight.start), 1));
+    const steps = Math.ceil(Math.max(Math.abs(nextX - rocket.x), Math.abs(nextY - rocket.y))) || 1;
+    const startX = rocket.x;
+    for (let i = 1; i <= steps && !rocket.isReady; i++) {
+      const x = mix(startX, nextX, i / steps);
+      const y = mix(startY, nextY, i / steps);
+      if (hitsWall(x, y)) rocket.isReady = true;
+      else [rocket.x, rocket.y] = [x, y];
+    }
+    if (rocket.y < startY) {
+      rocket.angle += (Math.atan2(rocket.x - startX, startY - rocket.y) - rocket.angle) * 0.25;
+    }
+    if (effectTime >= flight.end) rocket.isReady = true;
+  }
+
+  // Glowing dust and thin smoke stay behind.
+  const tailX = rocket.x - Math.sin(rocket.angle) * UNIT;
+  const tailY = Math.min(rocket.y - UNIT, HEIGHT - 1);
+  const color = (MATERIALS.length + rocket.palette) * COLORS_PER_ROW + (((rocket.phase * 256) | 0) & 255);
+  addColor(lightPulses, tailX, Math.max(tailY, 0), FUSE_COLOR, 0.045);
+  const stepY = Math.max(startY - rocket.y, 0);
+  // Less while it is slow, so it does not gather in one place.
+  const speed = stepY / UNIT;
+  const dust = randomRound(Math.min(Math.max(speed * 1.7, 0.5), 4));
+  for (let i = 0; i < dust; i++) {
+    addGlint({ x: tailX + randomSpread() * 0.35 * UNIT, y: Math.min(tailY + (stepY * i) / dust, HEIGHT - 1), speedX: randomSpread() * 5 * UNIT,
+      speedY: randomBetween(20, 55) * UNIT, life: randomBetween(0.3, 0.9), trail: 0.16, drag: 3.5, drift: 7 * UNIT,
+      size: randomBetween(0.3, 0.55) * UNIT, color: i % 2 === 0 ? FUSE_COLOR : getTableColor(color) });
+  }
+  flight.smokeless += stepY;
+  if (flight.smokeless > SMOKE_SPACING) {
+    flight.smokeless = 0;
+    addGlint({ x: tailX, y: tailY, speedX: randomSpread() * 6 * UNIT, speedY: 8 * UNIT, life: randomBetween(1.3, 2), trail: 0,
+      drag: 2, drift: -5 * UNIT, size: randomBetween(2.6, 3.2) * UNIT, color: SMOKE_COLOR, keep: SMOKE_LOOK });
+  }
+}
+
+const SMOKE_SPACING = 5 * UNIT;
+const SMOKE_COLOR = [30, 31, 37]; // It is only added to what is behind it, so it has to be dark.
+const SMOKE_LOOK = -1; // Instead of the brightness in the end: a cloud that grows.
+
+function hitsWall(x, y) {
+  for (const [side, height] of [[0, ROCKET_HEIGHT], [-0.7, 0.75 * ROCKET_HEIGHT], [0.7, 0.75 * ROCKET_HEIGHT]]) {
+    const cellX = Math.floor(x + side * ROCKET_SIDE);
+    const cellY = Math.floor(y - height);
+    if (cellX < 0 || cellX >= WIDTH || cellY < 0) return true;
+    if (cellY < HEIGHT && isSolid(cells[cellY * WIDTH + cellX])) return true;
+  }
+  return false;
+}
+
+// --- Bursts ----------------------------------------------------------------
+
+// The shapes. "aim" returns where spark number i of all goes: x and y from -1 to 1, and whether it
+// has the second color.
+//
+//   sparks  How many.
+//   radius  How far they go, in units.
+//   drag    How quickly they slow down.
+//   drift   How fast they sink in the end, in units per second.
+//   life    In seconds.
+//   trail   How far the trails reach back, in seconds.
+const BURSTS = [
+  { name: "round", sparks: 120, radius: 52, drag: 3.2, drift: 13, life: 2.3, trail: 0.42, aim: aimRound },
+  { name: "ring", sparks: 100, radius: 55, drag: 3.4, drift: 13, life: 2.2, trail: 0.4, aim: aimRing },
+  { name: "willow", sparks: 92, radius: 48, drag: 2.3, drift: 27, life: 3.1, trail: 0.95, aim: aimWillow },
+  { name: "heart", sparks: 88, radius: 47, drag: 3.6, drift: 11, life: 2.4, trail: 0.34, aim: aimHeart },
+  { name: "spiral", sparks: 105, radius: 56, drag: 3.2, drift: 12, life: 2.3, trail: 0.36, aim: aimSpiral },
+];
+let lastShape = -1;
+
+// A ball seen from the side.
+function aimRound(i, count) {
+  const depth = 1 - (2 * i + 1) / count;
+  const radius = Math.sqrt(1 - depth * depth) * randomBetween(0.93, 1.03);
+  const isInner = i % 4 === 0;
+  return [Math.cos(i * 2.4) * radius * (isInner ? 0.5 : 1), Math.sin(i * 2.4) * radius * (isInner ? 0.5 : 1), isInner];
+}
+
+function aimRing(i, count) {
+  const isInner = i % 4 === 0;
+  if (isInner) return aimRound(i, count).map((value, part) => (part < 2 ? value * 0.62 : value));
+  const angle = (i / count) * Math.PI * 2;
+  return [Math.cos(angle), Math.sin(angle) * 0.42, false];
+}
+
+function aimWillow(i) {
+  const radius = Math.sqrt(randomBetween(0.06, 1));
+  return [Math.cos(i * 2.4) * radius, Math.sin(i * 2.4) * radius * 0.85 - 0.22, i % 5 === 0];
+}
+
+function aimHeart(i, count) {
+  const angle = (i / count) * Math.PI * 2;
+  const x = 16 * Math.sin(angle) ** 3;
+  const y = 13 * Math.cos(angle) - 5 * Math.cos(2 * angle) - 2 * Math.cos(3 * angle) - Math.cos(4 * angle);
+  const scale = i % 4 === 0 ? 0.5 : 1; // A smaller heart inside.
+  return [(x / 17) * scale, (-(y + 2) / 17) * scale, i % 4 === 0];
+}
+
+function aimSpiral(i, count) {
+  const arm = i % 3;
+  const part = (i - arm) / count;
+  const angle = (arm / 3 + part * 0.72) * Math.PI * 2;
+  return [Math.cos(angle) * (0.1 + 0.9 * part), Math.sin(angle) * (0.1 + 0.9 * part), arm === 1];
+}
+
+function getTableColor(index) {
+  return colorTable.subarray(index * 3, index * 3 + 3);
+}
+
+function burst(rocket) {
+  const x = Math.min(Math.max(rocket.x + Math.sin(rocket.angle) * ROCKET_HEIGHT * 0.6, 0), WIDTH - 1);
+  const y = Math.min(Math.max(rocket.y - Math.cos(rocket.angle) * ROCKET_HEIGHT * 0.6, 0), HEIGHT - 1);
+  // Never the same shape twice in a row.
+  lastShape = (lastShape + 1 + ((Math.random() * (BURSTS.length - 1)) | 0)) % BURSTS.length;
+  const { name, sparks: count, radius, drag, drift, life, trail, aim } = BURSTS[lastShape];
+  const size = radius * randomBetween(0.88, 1.1) * UNIT;
+  const canTurn = name === "round" || name === "ring" || name === "spiral";
+  const turn = canTurn ? Math.random() * Math.PI * 2 : randomSpread() * 0.12;
+  const mirror = canTurn ? randomSide() : 1;
+  const row = (MATERIALS.length + rocket.palette) * COLORS_PER_ROW;
+  const secondPhase = rocket.phase + randomBetween(0.15, 0.35);
+
+  for (let i = 0; i < count; i++) {
+    const [aimX, aimY, isSecond] = aim(i, count);
+    const phase = (isSecond ? secondPhase : rocket.phase) + randomSpread() * 0.025 + 1;
+    const colorPosition = row + (((phase * COLORS_PER_ROW) | 0) & 255);
+    // Some sparks become something else when they end, see the table of reactions.
+    const { turnsInto } = ownReactions[SPARK].find(({ chance }) => Math.random() < chance) ?? { turnsInto: EMPTY };
+    addGlint({
+      x, y,
+      speedX: (aimX * mirror * Math.cos(turn) - aimY * Math.sin(turn)) * size * drag,
+      speedY: (aimX * mirror * Math.sin(turn) + aimY * Math.cos(turn)) * size * drag,
+      life: life * randomBetween(0.7, 1.25), trail, drag, drift: drift * randomBetween(0.8, 1.25) * UNIT,
+      size: (isSecond ? 0.8 : 1) * UNIT, color: getTableColor(colorPosition), keep: turnsInto === EMPTY ? 0 : 0.7,
+      colorPosition, turnsInto,
+    });
+  }
+  burstLights.push({ x, y, color: getTableColor(row + (((rocket.phase * 256) | 0) & 255)), age: 0 });
+  pushLoose(x, y);
+}
+
+// A soft push for loose sand and water close by. What stands behind a wall is not reached.
+const PUSH_RADIUS = 36 * UNIT;
+const PUSH_SPEED = 3.8 * UNIT; // Cells per step.
+
+function pushLoose(centerX, centerY) {
+  const reach = Math.ceil(PUSH_RADIUS);
+  const middleX = Math.floor(centerX);
+  const middleY = Math.floor(centerY);
+  for (let y = Math.max(middleY - reach, 0); y <= Math.min(middleY + reach, HEIGHT - 1); y++) {
+    for (let x = Math.max(middleX - reach, 0); x <= Math.min(middleX + reach, WIDTH - 1); x++) {
+      const index = y * WIDTH + x;
+      const id = cells[index];
+      if (id === EMPTY || IS_FIXED[id] !== 0 || FLOW[id] < 1) continue; // Lava is too heavy.
+      const dx = x - middleX;
+      const dy = y - middleY;
+      const distance = Math.hypot(dx, dy);
+      if (distance >= PUSH_RADIUS || distance === 0 || isBehindWall(middleX, middleY, dx, dy, distance)) continue;
+      const push = PUSH_SPEED * (1 - distance / PUSH_RADIUS) * randomBetween(0.6, 1.2);
+      velocityX[index] += (dx / distance) * push;
+      // Everything jumps up a little, also below the burst, or a pile could not move at all.
+      velocityY[index] -= push * (0.5 + 0.4 * Math.max(-dy / distance, 0));
+      wake(x, y);
+    }
+  }
+  for (let x = middleX - reach; x <= middleX + reach; x += Math.round(8 * UNIT)) {
+    const surface = Math.min(middleY + reach, HEIGHT - 1);
+    if (x >= 0 && x < WIDTH && IS_LIQUID[cells[surface * WIDTH + x]] !== 0) addRipple(x, 0.25);
+  }
+}
+
+function isBehindWall(x, y, dx, dy, distance) {
+  for (let i = 1; i < distance; i++) {
+    const cellX = x + Math.round((dx * i) / distance);
+    const cellY = y + Math.round((dy * i) / distance);
+    if (isSolid(cells[cellY * WIDTH + cellX])) return true;
+  }
+  return false;
+}
+
+// All small lights that fly around. Their whole way follows from the values they start with, so
+// the shader can draw smooth trails without knowing where they have been, see getGlintPlace().
+const MAX_GLINTS = 4000;
+const GLINT_VALUES = 16;
+const GLINT_SWAY = 0.9 * UNIT;
+const NEVER = 1000;
+const glintData = new Float32Array(MAX_GLINTS * GLINT_VALUES);
+const glintX = new Float32Array(MAX_GLINTS); // Where they are now.
+const glintY = new Float32Array(MAX_GLINTS);
+const glintColor = new Uint16Array(MAX_GLINTS); // Position in colorTable.
+const glintInto = new Uint8Array(MAX_GLINTS); // What it becomes at its end.
+const glintIsSpark = new Uint8Array(MAX_GLINTS); // 1 for the sparks of a burst.
+let glintCount = 0;
+
+// Speeds are in cells per second here.
+function addGlint({
+  x, y, speedX, speedY, life, trail, drag, drift, size, color, keep = 0, colorPosition = -1, turnsInto = EMPTY,
+}) {
+  if (glintCount === MAX_GLINTS) return;
+  const i = glintCount++;
+  glintData.set([x, y, speedX, speedY, effectTime, life, NEVER, trail, drag, drift, size, Math.random() * 6,
+    color[0] / 255, color[1] / 255, color[2] / 255, keep], i * GLINT_VALUES);
+  glintX[i] = x;
+  glintY[i] = y;
+  glintColor[i] = Math.max(colorPosition, 0);
+  glintInto[i] = turnsInto;
+  glintIsSpark[i] = colorPosition >= 0 ? 1 : 0;
+}
+
+function removeGlint(i) {
+  const last = --glintCount;
+  glintData.copyWithin(i * GLINT_VALUES, last * GLINT_VALUES, (last + 1) * GLINT_VALUES);
+  for (const array of [glintX, glintY, glintColor, glintInto, glintIsSpark]) array[i] = array[last];
+}
+
+// Fast at first, then slower and slower until it only sinks and sways.
+const glintPlace = { x: 0, y: 0 };
+
+function getGlintPlace(i, age) {
+  const data = i * GLINT_VALUES;
+  const drag = glintData[data + 8];
+  const way = (1 - Math.exp(-drag * age)) / drag;
+  const sway = (GLINT_SWAY * age * age) / (1 + age * age);
+  glintPlace.x = glintData[data] + glintData[data + 2] * way + sway * Math.sin(age * 2.2 + glintData[data + 11]);
+  glintPlace.y = glintData[data + 1] + glintData[data + 3] * way + glintData[data + 9] * (age - way);
+}
+
+function updateGlints() {
+  const canLight = rockets.some(({ id }) => id === FIREWORK);
+  for (let i = glintCount - 1; i >= 0; i--) {
+    const data = i * GLINT_VALUES;
+    const age = effectTime - glintData[data + 4];
+    const life = glintData[data + 5];
+    const last = Math.min(life, glintData[data + 6]);
+    if (age > last) {
+      if (age > last + glintData[data + 7]) removeGlint(i); // The trail has ended too.
+      continue;
+    }
+    getGlintPlace(i, age);
+    if (!moveGlint(i, glintPlace.x, glintPlace.y) || age + 1 / 60 > life) {
+      glintData[data + 6] = age;
+      if (glintInto[i] !== EMPTY) settleGlint(i);
+      continue;
+    }
+    if (glintIsSpark[i] === 0) continue;
+    const x = glintX[i] | 0;
+    const y = glintY[i] | 0;
+    addLight(lightPulses, x, y, glintColor[i] * 3, 0.0065 * getGlintBrightness(age / life));
+    if (canLight) touchCell(SPARK, x, y);
+  }
+}
+
+function getGlintBrightness(part) {
+  const fading = Math.min(Math.max((part - 0.45) / 0.55, 0), 1);
+  return 1 - fading * fading * (3 - 2 * fading);
+}
+
+// Looks at every cell on the way. Returns false if something is in the way.
+function moveGlint(i, x, y) {
+  const startX = glintX[i];
+  const startY = glintY[i];
+  const steps = Math.ceil(Math.max(Math.abs(x - startX), Math.abs(y - startY))) || 1;
+  for (let part = 1; part <= steps; part++) {
+    const nextX = mix(startX, x, part / steps);
+    const nextY = mix(startY, y, part / steps);
+    const cellX = Math.floor(nextX);
+    const cellY = Math.floor(nextY);
+    if (!isInside(cellX, cellY) || cells[cellY * WIDTH + cellX] !== EMPTY) return false;
+    glintX[i] = nextX;
+    glintY[i] = nextY;
+  }
+  return true;
+}
+
+// A spark turns into a few grains that fall on with its color.
+function settleGlint(i) {
+  const radius = 0.95 * UNIT;
+  const reach = Math.ceil(radius);
+  const centerX = Math.floor(glintX[i]);
+  const centerY = Math.floor(glintY[i]);
+  for (let y = centerY - reach; y <= centerY + reach; y++) {
+    for (let x = centerX - reach; x <= centerX + reach; x++) {
+      const index = y * WIDTH + x;
+      if ((x - centerX) ** 2 + (y - centerY) ** 2 > radius * radius) continue;
+      if (!isInside(x, y) || cells[index] !== EMPTY) continue;
+      setCell(x, y, glintInto[i]);
+      if (glintInto[i] === SAND) colorIndex[index] = glintColor[i];
+      velocityX[index] = randomSpread() * 0.25 * UNIT;
+      velocityY[index] = randomBetween(0.1, 0.5) * UNIT;
+    }
+  }
+}
+
+// The light of a burst on everything around it, see BURST_LIGHT. It swells and fades softly.
+const MAX_BURST_LIGHTS = 4;
+const BURST_LIGHT_TIME = 1; // Seconds.
+const BURST_LIGHT_RADIUS = 120 * UNIT;
+const burstLights = []; // { x, y, color, age }
+
+function getBurstStrength({ age }) {
+  const part = Math.min(age / 0.12, 1);
+  return part * part * (3 - 2 * part) * Math.max(1 - age / BURST_LIGHT_TIME, 0) ** 2;
+}
+
+function updateBurstLights() {
+  for (let i = burstLights.length - 1; i >= 0; i--) {
+    const burstLight = burstLights[i];
+    burstLight.age += 1 / 60;
+    // In a few places around it, or it would look like a square.
+    for (let j = 0; j < 30; j++) {
+      const x = burstLight.x + Math.cos(j * 2.4) * Math.sqrt(j) * 4.4 * UNIT;
+      const y = burstLight.y + Math.sin(j * 2.4) * Math.sqrt(j) * 4.4 * UNIT;
+      if (isInside(x, y)) addColor(lightPulses, x, y, burstLight.color, 0.04 * getBurstStrength(burstLight));
+    }
+    if (burstLight.age >= BURST_LIGHT_TIME) burstLights.splice(i, 1);
+  }
+  while (burstLights.length > MAX_BURST_LIGHTS) burstLights.shift();
+}
 
 // --- Ripples and auto mode -------------------------------------------------
 
@@ -3982,6 +4603,238 @@ void main() {
   show(color, alpha, tint * soft * 0.62 * open * (1.0 - kind.w) * (1.0 - alpha));
 }`;
 
+// Step 8: fireworks, also as smooth shapes in front of the finished picture. All coordinates are in
+// cells until the end.
+const FIREWORK_CORNERS = `#version 300 es
+precision highp float;
+uniform vec4 view;
+uniform vec2 canvasSize;
+uniform float pixels; // Pixels per cell.
+uniform float unit;
+uniform float time;
+
+void place(vec2 cell) {
+  vec2 pixel = view.xy + cell / vec2(${WIDTH}, ${HEIGHT}) * view.zw;
+  gl_Position = vec4(pixel / canvasSize * vec2(2, -2) + vec2(-1, 1), 0.0, 1.0);
+}`;
+
+// The same as getGlintPlace() and getGlintBrightness().
+const GLINT_CORNERS = `${FIREWORK_CORNERS}
+in vec4 origin; // Position and speed.
+in vec4 timing; // Start, life, when it was stopped, length of the trail.
+in vec4 shape; // Drag, drift, size, phase.
+in vec4 look; // Color, and how bright it is in the end.
+out vec3 color;
+
+vec2 getPlace(float age) {
+  float way = (1.0 - exp(-shape.x * age)) / shape.x;
+  float sway = ${GLINT_SWAY.toFixed(3)} * age * age / (1.0 + age * age);
+  return origin.xy + origin.zw * way + vec2(sway * sin(age * 2.2 + shape.w), shape.y * (age - way));
+}
+
+float getBrightness(float age) {
+  return mix(1.0 - smoothstep(0.45, 1.0, age / timing.y), 1.0, max(look.a, 0.0));
+}`;
+
+const TRAIL_PARTS = 14;
+const TRAIL_CORNERS = `${GLINT_CORNERS}
+out float across;
+void main() {
+  float age = time - timing.x;
+  float last = min(timing.y, timing.z);
+  float part = float(gl_VertexID >> 1) / ${TRAIL_PARTS}.0;
+  float at = clamp(age - timing.w * (1.0 - part), 0.0, last);
+  vec2 direction = getPlace(at + 0.01) - getPlace(max(at - 0.01, 0.0));
+  across = float(gl_VertexID & 1) * 2.0 - 1.0;
+  float width = max(shape.z * mix(0.4, 1.25, part), 1.6 / pixels);
+  // The end of the trail is faint, and all of it fades when the spark is gone.
+  float left = timing.w > 0.0 ? 1.0 - clamp((age - last) / timing.w, 0.0, 1.0) : 0.0;
+  color = look.rgb * part * part * getBrightness(at) * left * 0.85;
+  place(getPlace(at) + vec2(-direction.y, direction.x) / max(length(direction), 0.0001) * across * width);
+}`;
+
+const TRAILS = `${SHADER_START}
+in vec3 color;
+in float across;
+out vec4 result;
+void main() {
+  float soft = 1.0 - abs(across);
+  result = vec4(color * soft * soft * (1.0 + 0.6 * soft), 0.3 * max(color.r, max(color.g, color.b)) * soft * soft);
+}`;
+
+const HEAD_CORNERS = `${GLINT_CORNERS}
+flat out float white; // Below 0 for smoke.
+void main() {
+  float age = time - timing.x;
+  bool isGone = age > min(timing.y, timing.z);
+  color = look.rgb * getBrightness(age);
+  white = getBrightness(age) * (0.30 + 0.4 * exp(-age * 3.0));
+  float size = shape.z * pixels * 5.0;
+  if (look.a < 0.0) {
+    float part = age / timing.y;
+    color = look.rgb * smoothstep(0.0, 0.12, part) * (1.0 - part);
+    size *= 0.7 + 1.1 * part;
+    white = -1.0;
+  }
+  gl_PointSize = isGone ? 0.0 : max(size, 4.0);
+  place(isGone ? vec2(-1000.0) : getPlace(age));
+}`;
+
+// A point of light with a bright middle.
+const HEADS = `${SHADER_START}
+in vec3 color;
+flat in float white;
+out vec4 result;
+void main() {
+  float distance = length(gl_PointCoord * 2.0 - 1.0);
+  if (distance > 1.0) discard;
+  float soft = (1.0 - distance) * (1.0 - distance);
+  if (white < 0.0) {
+    float even = 1.0 - distance * distance;
+    result = vec4(color * even * even, 0.0);
+    return;
+  }
+  float core = smoothstep(0.40, 0.12, distance);
+  float bright = max(color.r, max(color.g, color.b));
+  result = vec4(color * (0.38 * soft + core) + vec3(white * 0.55 * core), 0.8 * core * bright);
+}`;
+
+const ROCKET_FRAME = 18; // Width of the square around a rocket, in units.
+const ROCKET_CORNERS = `${FIREWORK_CORNERS}
+in vec4 shape; // Position, angle and size.
+in vec4 look; // What is left of the fuse, whether it is lit, whether it flies, how wet it is.
+in vec3 color;
+in vec3 second;
+out vec2 spot; // In units, y grows upward from the lower end.
+flat out vec4 state;
+flat out vec3 tint;
+flat out vec3 trim;
+void main() {
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) - 0.5;
+  spot = corner * ${ROCKET_FRAME}.0 + vec2(0.0, 2.5);
+  state = look;
+  tint = color;
+  trim = second;
+  float c = cos(shape.z);
+  float s = sin(shape.z);
+  place(shape.xy + mat2(c, s, -s, c) * vec2(spot.x, -spot.y) * unit * shape.w);
+}`;
+
+// A tube with a pointed cap on a thin stick, with a fuse that hangs out below.
+const ROCKETS = `${SHADER_START}
+in vec2 spot;
+flat in vec4 state;
+flat in vec3 tint;
+flat in vec3 trim;
+uniform float unit;
+uniform float pixels;
+uniform float time;
+out vec4 result;
+
+void cover(vec3 color, float alpha) { result = result * (1.0 - alpha) + vec4(color * alpha, alpha); }
+
+void main() {
+  float sharp = unit * pixels; // Pixels per unit.
+  vec2 p = spot;
+  float dry = 1.0 - state.w;
+  result = vec4(0.0);
+
+  // A faint glow in its own color.
+  vec2 near = vec2(p.x, p.y - clamp(p.y, 4.0, 8.4));
+  float glow = max(1.0 - length(near) / 4.6, 0.0);
+  result.rgb += tint * glow * glow * 0.22 * dry;
+
+  // The flame below.
+  if (state.z > 0.0) {
+    float flicker = 0.9 + 0.1 * sin(time * 23.0 + p.y);
+    float down = (3.4 - p.y) / (6.6 * flicker);
+    float wide = 1.15 * sqrt(max(down, 0.0) + 0.05) * (1.0 - down);
+    float flame = down > 0.0 && down < 1.0 ? smoothstep(0.0, 0.9, wide - abs(p.x) + 0.25) * (1.0 - down) : 0.0;
+    result.rgb += mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.88, 0.60), flame) * flame * 1.3;
+    float halo = max(1.0 - length(p - vec2(0.0, 2.2)) / 5.0, 0.0);
+    result.rgb += vec3(1.0, 0.55, 0.20) * halo * halo * 0.35;
+  }
+
+  float stick = clamp((0.24 - abs(p.x + 0.62)) * sharp + 0.5, 0.0, 1.0) *
+    clamp(p.y * sharp + 0.5, 0.0, 1.0) * clamp((4.5 - p.y) * sharp + 0.5, 0.0, 1.0);
+  cover(vec3(0.60, 0.44, 0.28) * (0.7 + 0.3 * dry), stick);
+
+  // The fuse is a curve of short, straight pieces.
+  if (state.x > 0.0) {
+    vec2 before = vec2(${FUSE[0].join(", ")});
+    vec2 tip = before;
+    float nearest = 100.0;
+    for (int i = 1; i <= 8; i++) {
+      float t = state.x * float(i) / 8.0;
+      vec2 next = (1.0 - t) * (1.0 - t) * vec2(${FUSE[0].join(", ")}) + 2.0 * t * (1.0 - t) * vec2(${FUSE[1].join(", ")}) +
+        t * t * vec2(${FUSE[2].join(", ")});
+      vec2 piece = next - before;
+      nearest = min(nearest, length(p - before - piece * clamp(dot(p - before, piece) / dot(piece, piece), 0.0, 1.0)));
+      before = next;
+      tip = next;
+    }
+    cover(vec3(0.86, 0.84, 0.78) * (0.55 + 0.45 * dry), clamp((0.2 - nearest) * sharp + 0.5, 0.0, 1.0));
+    float light = max(1.0 - length(p - tip) / 2.6, 0.0) * state.y * (0.94 + 0.06 * sin(time * 9.0));
+    result.rgb += vec3(1.0, 0.62, 0.22) * light * light * 0.9 + vec3(1.0, 0.95, 0.8) * smoothstep(0.72, 0.92, light);
+  }
+
+  // The tube is round, so it is brighter in the middle.
+  float cap = clamp((p.y - 7.2) / 2.8, 0.0, 1.0);
+  float side = p.y < 7.2 ? 1.3 : 1.62 * (1.0 - pow(cap, 1.35));
+  float body = clamp((side - abs(p.x)) * sharp + 0.5, 0.0, 1.0) *
+    clamp((p.y - 3.1) * sharp + 0.5, 0.0, 1.0) * step(p.y, 10.0);
+  float bend = clamp(1.0 - pow(abs(p.x + 0.3) / 1.6, 2.0), 0.0, 1.0);
+  vec3 color = p.y < 7.2 ? tint : trim;
+  float stripe = clamp(0.5 - (abs(fract((p.y + p.x * 0.7) / 2.05) - 0.5) - 0.16) * 2.05 * sharp, 0.0, 1.0);
+  if (p.y < 7.2) color = mix(color, vec3(0.97, 0.95, 0.92), stripe * 0.88);
+  color *= 0.42 + 0.62 * bend;
+  color = mix(color, color * vec3(0.38, 0.46, 0.58) + vec3(0.0, 0.02, 0.04), state.w);
+  color += vec3(0.65, 0.85, 1.0) * state.w * 0.30 * smoothstep(0.30, 0.0, abs(p.x + 0.55));
+  cover(color, body);
+}`;
+
+// The light of a burst on sand, water, stone, wood and vines. The air around them stays dark.
+const BURST_LIGHT = `${SHADER_START}
+uniform sampler2D grid;
+uniform sampler2D amounts;
+uniform sampler2D stonePicture;
+uniform sampler2D plantPicture;
+uniform bool hasLiquid;
+uniform bool hasPlants;
+uniform vec4 lights[${MAX_BURST_LIGHTS}]; // Position and strength.
+uniform vec3 colors[${MAX_BURST_LIGHTS}];
+uniform vec2 view; // Position of the picture in pixels.
+uniform float canvasHeight;
+uniform float pixels;
+out vec4 result;
+void main() {
+  vec2 pixel = vec2(gl_FragCoord.x, canvasHeight - gl_FragCoord.y) - view;
+  vec2 cell = pixel / pixels;
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < ${MAX_BURST_LIGHTS}; i++) {
+    vec2 way = (cell - lights[i].xy) / ${BURST_LIGHT_RADIUS.toFixed(1)};
+    float near = max(1.0 - dot(way, way), 0.0);
+    sum += colors[i] * lights[i].z * near * near;
+  }
+  if (max(sum.r, max(sum.g, sum.b)) < 0.004) discard;
+
+  // Color and coverage of what is there, one on top of the other.
+  vec4 surface = texture(stonePicture, cell / GRID_SIZE);
+  surface.rgb *= surface.a;
+  if (hasLiquid) {
+    vec3 around = texture(amounts, cell / GRID_SIZE).rgb;
+    float wet = 0.8 * smoothstep(0.35, 0.55, getStill(around) + getDrops(around));
+    surface = surface * (1.0 - wet) + vec4(0.15, 0.45, 0.55, 1.0) * wet;
+  }
+  vec4 grain = texelFetch(grid, ivec2(cell), 0);
+  if (grain.a > 0.997) surface = grain;
+  if (hasPlants) {
+    vec4 plant = texelFetch(plantPicture, ivec2(pixel.x, float(textureSize(plantPicture, 0).y) - pixel.y), 0);
+    surface = surface * (1.0 - plant.a) + vec4(plant.rgb, plant.a);
+  }
+  result = vec4(sum * (0.36 * surface.a + 0.6 * surface.rgb), 0.0);
+}`;
+
 // --- Rendering: graphics card ----------------------------------------------
 
 const canvas = document.getElementById("canvas");
@@ -4119,6 +4972,7 @@ function createRenderer() {
     bubbleShape: gl.createVertexArray(),
     bubbleBuffer: gl.createBuffer(),
     plants: createPlantRenderer(),
+    fireworks: createFireworkRenderer(),
   };
 
   // Values that never change.
@@ -4274,6 +5128,7 @@ function drawScreen() {
   runProgram(screenProgram, null, canvas.width, canvas.height);
 
   drawPlants();
+  drawFireworks();
   const hasOutline = cursor !== null && (!isIdle || drawingPointer !== null) &&
     isInside(Math.floor(cursor.x), Math.floor(cursor.y));
   if (hasOutline) drawOutline();
@@ -4658,6 +5513,122 @@ function drawPlants() {
   gl.bindVertexArray(renderer.emptyShape);
 }
 
+const ROCKET_VALUES = 14;
+const rocketData = new Float32Array(MAX_ROCKETS * ROCKET_VALUES);
+
+function createFireworkRenderer() {
+  const createShape = (corners, look, data, stride, divisor, attributes, buffer) => {
+    const { program, uniforms } = createProgram(corners, look);
+    setTextures(program, uniforms);
+    if (uniforms.unit) gl.uniform1f(uniforms.unit, UNIT);
+    const shape = gl.createVertexArray();
+    gl.bindVertexArray(shape);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
+    for (const [name, size, offset] of attributes) {
+      const attribute = gl.getAttribLocation(program, name);
+      gl.enableVertexAttribArray(attribute);
+      gl.vertexAttribPointer(attribute, size, gl.FLOAT, false, stride * 4, offset * 4);
+      gl.vertexAttribDivisor(attribute, divisor);
+    }
+    return { program, uniforms, shape };
+  };
+  const glints = gl.createBuffer();
+  const bodies = gl.createBuffer();
+  const glint = [["origin", 4, 0], ["timing", 4, 4], ["shape", 4, 8], ["look", 4, 12]];
+  const light = createProgram(FULL_TARGET, BURST_LIGHT);
+  setTextures(light.program, light.uniforms);
+  return {
+    glints, bodies, light,
+    trails: createShape(TRAIL_CORNERS, TRAILS, glintData, GLINT_VALUES, 1, glint, glints),
+    heads: createShape(HEAD_CORNERS, HEADS, glintData, GLINT_VALUES, 0, glint, glints),
+    rockets: createShape(ROCKET_CORNERS, ROCKETS, rocketData, ROCKET_VALUES, 1,
+      [["shape", 4, 0], ["look", 4, 4], ["color", 3, 8], ["second", 3, 11]], bodies),
+  };
+}
+
+function useFireworkProgram({ program, uniforms, shape }) {
+  gl.useProgram(program);
+  gl.uniform4f(uniforms.view, view.x, view.y, view.width, view.height);
+  gl.uniform2f(uniforms.canvasSize, canvas.width, canvas.height);
+  gl.uniform1f(uniforms.pixels, view.scale);
+  if (uniforms.time) gl.uniform1f(uniforms.time, effectTime);
+  gl.bindVertexArray(shape);
+}
+
+function drawFireworks() {
+  if (rockets.length === 0 && glintCount === 0 && burstLights.length === 0) return;
+  const group = renderer.fireworks;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.enable(gl.BLEND);
+  gl.enable(gl.SCISSOR_TEST); // Nothing is drawn outside of the picture.
+  if (burstLights.length > 0) drawBurstLight(group.light);
+  gl.scissor(view.x, canvas.height - view.y - view.height, view.width, view.height);
+
+  if (rockets.length > 0) {
+    rockets.forEach(collectRocket);
+    copyToBuffer(group.bodies, rocketData, 0, rockets.length * ROCKET_VALUES);
+    useFireworkProgram(group.rockets);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, rockets.length);
+  }
+  if (glintCount > 0) {
+    copyToBuffer(group.glints, glintData, 0, glintCount * GLINT_VALUES);
+    useFireworkProgram(group.trails);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (TRAIL_PARTS + 1) * 2, glintCount);
+    useFireworkProgram(group.heads);
+    gl.drawArrays(gl.POINTS, 0, glintCount);
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  gl.disable(gl.BLEND);
+  gl.bindVertexArray(renderer.emptyShape);
+}
+
+function collectRocket({ id, x, y, angle, palette, phase, start, time, flight }, i) {
+  const row = (MATERIALS.length + palette) * COLORS_PER_ROW;
+  const color = getTableColor(row + (((phase * 256) | 0) & 255));
+  const second = getTableColor(row + ((((phase + 0.25) * 256) | 0) & 255));
+  const fuse = flight !== null ? 0 : id === LIT_FIREWORK ? Math.max(1 - time / FUSE_TIME, 0.02) : 1;
+  const size = paused ? 1 : mix(0.4, 1, Math.min((effectTime - start) * 7, 1)); // Does not pop up.
+  rocketData.set([x, y, angle, size, fuse, id === LIT_FIREWORK ? 1 : 0, flight !== null ? 1 : 0,
+    id === WET_FIREWORK ? 1 : 0, color[0] / 255, color[1] / 255, color[2] / 255,
+    second[0] / 255, second[1] / 255, second[2] / 255], i * ROCKET_VALUES);
+}
+
+const lightPlaces = new Float32Array(MAX_BURST_LIGHTS * 4);
+const lightColors = new Float32Array(MAX_BURST_LIGHTS * 3);
+
+function drawBurstLight({ program, uniforms }) {
+  lightPlaces.fill(0);
+  let left = WIDTH;
+  let right = 0;
+  let top = HEIGHT;
+  let bottom = 0;
+  burstLights.forEach((burstLight, i) => {
+    const { x, y, color } = burstLight;
+    lightPlaces.set([x, y, getBurstStrength(burstLight)], i * 4);
+    lightColors.set([color[0] / 255, color[1] / 255, color[2] / 255], i * 3);
+    left = Math.max(Math.min(left, x - BURST_LIGHT_RADIUS), 0);
+    right = Math.min(Math.max(right, x + BURST_LIGHT_RADIUS), WIDTH);
+    top = Math.max(Math.min(top, y - BURST_LIGHT_RADIUS), 0);
+    bottom = Math.min(Math.max(bottom, y + BURST_LIGHT_RADIUS), HEIGHT);
+  });
+  gl.useProgram(program);
+  gl.uniform4fv(uniforms.lights, lightPlaces);
+  gl.uniform3fv(uniforms.colors, lightColors);
+  gl.uniform2f(uniforms.view, view.x, view.y);
+  gl.uniform1f(uniforms.canvasHeight, canvas.height);
+  gl.uniform1f(uniforms.pixels, view.scale);
+  gl.uniform1i(uniforms.hasLiquid, hasLiquid ? 1 : 0);
+  gl.uniform1i(uniforms.hasPlants, plantPicture.partsLeft > 0 ? 1 : 0);
+  gl.bindVertexArray(renderer.emptyShape);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  gl.scissor(view.x + left * view.scale, canvas.height - view.y - bottom * view.scale,
+    (right - left) * view.scale, (bottom - top) * view.scale);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+}
+
 // --- Drawing ---------------------------------------------------------------
 
 const COLOR_CYCLE = 36; // Seconds of pouring for one trip through a palette.
@@ -4705,7 +5676,7 @@ function startStroke() {
   strokeY = 0;
   strokeStart = [];
   dropSteps = 0;
-  dropDistance = DROP_SPACING;
+  dropDistance = MATERIALS[selectedMaterial].single ? ROCKET_SPACING : DROP_SPACING;
 }
 
 function followStroke(dx, dy) {
@@ -4761,6 +5732,7 @@ function fillCircle(centerX, centerY) {
       }
     }
   }
+  eraseRockets(centerX, centerY, radius);
   if (selectedMaterial !== EMPTY) return;
   erasePlants(centerX, centerY, radius);
   for (let i = puffCount - 1; i >= 0; i--) {
@@ -4771,8 +5743,15 @@ function fillCircle(centerX, centerY) {
 // Draws along a line, so fast mouse moves leave no gaps.
 function drawLine(x1, y1, x2, y2) {
   const length = Math.hypot(x2 - x1, y2 - y1);
-  const { spray, air, drops } = MATERIALS[selectedMaterial];
+  const { spray, air, drops, single } = MATERIALS[selectedMaterial];
   followStroke(x2 - x1, y2 - y1);
+  if (single) {
+    for (; dropDistance <= length; dropDistance += ROCKET_SPACING) {
+      placeRocket(mix(x1, x2, dropDistance / length), mix(y1, y2, dropDistance / length));
+    }
+    dropDistance -= length;
+    return;
+  }
   if (drops) {
     dropDistance -= length;
     if (dropDistance > 0) return;
@@ -4799,8 +5778,13 @@ function drawLine(x1, y1, x2, y2) {
 
 // Called once per step while the pointer is down, even if it does not move.
 function pour() {
-  const { spray, air, drops } = MATERIALS[selectedMaterial];
+  const { spray, air, drops, single } = MATERIALS[selectedMaterial];
   const { x, y } = cursor;
+  if (single) {
+    if (dropSteps === 0) placeRocket(x, y);
+    dropSteps++;
+    return;
+  }
   if (drops) {
     if (dropSteps === 0) dropInto(selectedMaterial, x, y, drops);
     else if (dropSteps % 30 === 0) dropInto(selectedMaterial, x, y, 1);
@@ -5034,7 +6018,8 @@ function frame(now) {
   }
 
   // Keep the last image while nothing changes. Settled grains still twinkle.
-  const isActive = awakeNext.includes(1) || newStone.includes(1) || ((hasGrains || plants.length > 0) && !paused);
+  const isActive = awakeNext.includes(1) || newStone.includes(1) || ((hasGrains || plants.length > 0 ||
+    rockets.length > 0 || glintCount > 0) && !paused);
   quietFrames = isActive || drawingPointer !== null ? 0 : quietFrames + 1;
   if (quietFrames < 180) renderGrid(elapsed / STEP_TIME);
   drawScreen();
