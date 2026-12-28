@@ -17,6 +17,8 @@
 //   wood     true draws the material as wood that can char and glow.
 //   liquid   true draws the material as one smooth body with moving light.
 //   spray    Brush output. Leave out to draw a solid shape instead.
+//   drops    Instead of spray, for single things like seeds: how many a click brings. More
+//            follow slowly while the button is held.
 //   splash   Chance (0 to 1) that a particle bounces after a hard landing.
 //   spread   Liquids only: how far they can flow sideways per step.
 //   flow     Liquids only: below 1 for thick, slow ones.
@@ -83,6 +85,18 @@ const MATERIALS = [
     hidden: true,
     air: { limit: 170, speed: 0.5, sway: 0.24, size: [7, 26], strength: 0.075 },
   },
+  {
+    name: "Seed",
+    colors: [[196, 255, 110], [74, 190, 60]],
+    density: 2,
+    glow: true,
+    drops: 4,
+    splash: 0,
+    update: updatePowder,
+  },
+  // These two never fill a cell. See "Vines" below.
+  { name: "Vine", colors: [[60, 255, 100], [24, 190, 74]], density: 0, hidden: true },
+  { name: "Burning Vine", colors: [[255, 150, 40], [230, 70, 14]], density: 0, lifetime: 2.6, hidden: true },
 ];
 
 // --- Reactions -------------------------------------------------------------
@@ -101,6 +115,9 @@ const MATERIALS = [
 //   cools      Instead of a chance: about how many seconds it takes at the surface. It gets
 //              darker and thicker first. "reach" is how deep this goes at most.
 //   sizzles    true: bubbles, tiny sparks and a warm light appear where they meet.
+//   grows      Instead of a chance: a plant drinks the other material while it can grow. This is
+//              how far one square unit of it lasts, in units.
+//   spreads    Also runs along the whole plant, in units per second.
 const NOTHING = "Eraser"; // Empty space.
 const REACTIONS = [
   // Lava slowly cools down to stone in water, and the water boils where it is hot.
@@ -122,6 +139,22 @@ const REACTIONS = [
   { when: "Embers", meets: "Wet Wood", chance: 0.2, reach: 3, turnsInto: "Wet Wood" },
   { when: "Wet Wood", chance: 0.1, ends: true, turnsInto: "Wood" },
 
+  // Seeds sprout in water. The vine drinks it and grows.
+  { when: "Seed", meets: "Water", chance: 0.03, turnsInto: "Vine", otherInto: NOTHING },
+  { when: "Vine", meets: "Water", grows: 3, otherInto: NOTHING },
+
+  // Fire races along a vine and leaves glowing embers.
+  { when: "Fire", meets: "Vine", chance: 0.6, reach: 3, otherInto: "Burning Vine" },
+  { when: "Embers", meets: "Vine", chance: 0.3, reach: 3, otherInto: "Burning Vine" },
+  { when: "Lava", meets: "Vine", chance: 0.3, otherInto: "Burning Vine" },
+  { when: "Burning Vine", meets: "Vine", chance: 0.1, reach: 4, spreads: 45, otherInto: "Burning Vine" },
+  { when: "Burning Vine", meets: "Wood", chance: 0.03, reach: 3, otherInto: "Embers" },
+  { when: "Burning Vine", meets: "Water", chance: 0.1, turnsInto: NOTHING, otherInto: "Steam" },
+  { when: "Burning Vine", meets: NOTHING, chance: 0.012, adds: "Fire" },
+  { when: "Burning Vine", meets: NOTHING, chance: 0.002, adds: "Smoke" },
+  { when: "Fire", meets: "Seed", chance: 0.1, reach: 2, otherInto: "Fire" },
+  { when: "Lava", meets: "Seed", chance: 0.1, otherInto: "Fire" },
+
   // How puffs end.
   { when: "Fire", chance: 0.16, ends: true, turnsInto: "Smoke" },
   { when: "Steam", chance: 0.2, ends: true, turnsInto: "Water" },
@@ -135,6 +168,7 @@ const EMBERS = findMaterial("Embers");
 const LAVA = findMaterial("Lava");
 const WATER = findMaterial("Water");
 const STEAM = findMaterial("Steam");
+const SEED = findMaterial("Seed");
 
 // Typed copies of the properties that are read for every cell.
 const DENSITY = Float32Array.from(MATERIALS, (material) => material.density);
@@ -335,6 +369,7 @@ function clearGrid() {
   sparks.length = 0;
   puffCount = 0;
   puffsOfKind.fill(0);
+  clearPlants();
   hasStone = false; // Set again as soon as they are drawn.
   hasLava = false;
   awakeNext.fill(1);
@@ -593,6 +628,7 @@ function fall(x, y, material) {
   const end = y * WIDTH + x;
   velocityX[end] = vx;
   velocityY[end] = vy;
+  if (plants.length > 0) deflect(x, startY, y, end);
   grounded[end] = isGrounded(x, y) ? 1 : 0;
   wake(x, y);
 }
@@ -1023,6 +1059,8 @@ function step() {
   coolStones();
   updatePuffs();
   updateSparks();
+  growPlants();
+  lightTips();
 }
 
 // --- Reactions between cells -----------------------------------------------
@@ -1036,7 +1074,7 @@ const SLOW_TURNS = 4;
 const TURNS = Uint8Array.from(MATERIALS, ({ name }, id) => {
   const isSlow = BURNS[id] !== 0 || REACTIONS.some(({ when, cools }) => when === name && cools);
   if (isSlow) return SLOW_TURNS;
-  return REACTIONS.some(({ when }) => when === name) ? 1 : 0;
+  return REACTIONS.some(({ when, grows }) => when === name && !grows) ? 1 : 0;
 });
 const reactionsOfPair = new Array(MATERIALS.length ** 2).fill(null);
 const farReactions = MATERIALS.map(() => ({ reach: 0, byOther: MATERIALS.map(() => null) }));
@@ -1048,6 +1086,7 @@ for (const entry of REACTIONS) {
     if (name !== undefined && findMaterial(name) < 0) throw new Error(`Unknown material: ${name}`);
     return name === undefined ? -1 : findMaterial(name);
   });
+  if (entry.grows) continue; // See drink().
   // The number of cells along an edge depends on the grid, the number of puffs must not.
   const chance = entry.chance * Math.max(TURNS[id], 1) / (adds >= 0 ? UNIT : 1);
   const reach = (entry.reach ?? 0) * UNIT;
@@ -1083,7 +1122,7 @@ function react(x, y, index, id) {
     const nextX = x + NEIGHBOR_X[i];
     const nextY = y + NEIGHBOR_Y[i];
     if (!isInside(nextX, nextY)) continue;
-    const reactions = reactionsOfPair[id * MATERIALS.length + cells[nextY * WIDTH + nextX]];
+    const reactions = reactionsOfPair[id * MATERIALS.length + getContent(nextY * WIDTH + nextX)];
     if (reactions === null) continue;
     for (const reaction of reactions) {
       if (reaction.ends && !hasEnded) continue;
@@ -1093,6 +1132,11 @@ function react(x, y, index, id) {
       if (cells[index] !== id) return true;
       break; // The other cell may have changed too.
     }
+  }
+  // A stem can also run through the cell itself.
+  if (stemNode[index] !== 0) {
+    const reactions = reactionsOfPair[id * MATERIALS.length + getStem(index)];
+    if (reactions !== null && Math.random() < reactions[0].chance) applyReaction(reactions[0], x, y, x, y);
   }
   reactFar(x, y, id);
   return coolingReactions[id] !== null && coolDown(x, y, index, coolingReactions[id]);
@@ -1106,11 +1150,12 @@ function reactFar(x, y, id) {
   const otherX = Math.round(x + randomSpread() * reach);
   const otherY = Math.round(y + randomSpread() * reach);
   if (!isInside(otherX, otherY)) return;
-  const reaction = byOther[cells[otherY * WIDTH + otherX]];
+  const reaction = byOther[getContent(otherY * WIDTH + otherX)];
   if (reaction !== null && Math.random() < reaction.chance) applyReaction(reaction, x, y, otherX, otherY);
 }
 
 function applyReaction({ id, other, turnsInto, otherInto, adds, area, sizzles }, x, y, otherX, otherY) {
+  if (turnsInto === VINE && !canSprout(x, y)) return;
   // What spreads from one cell to the next gets weaker on the way: it starts older.
   let age = -1;
   if (other >= 0 && turnsInto === other) {
@@ -1138,6 +1183,11 @@ const CELLS_PER_PUFF = 0.9 * UNIT_AREA;
 
 function transform(x, y, id) {
   const index = y * WIDTH + x;
+  if (id === VINE || id === BURNING_VINE) {
+    if (id === VINE) sprout(x, y);
+    else igniteAt(x, y);
+    return;
+  }
   if (id === EMPTY || MATERIALS[id].air) {
     removeCell(x, y);
     if (id !== EMPTY && Math.random() * CELLS_PER_PUFF < 1) addPuff(id, x, y);
@@ -1574,6 +1624,651 @@ function updateSparks() {
   }
 }
 
+// --- Vines -----------------------------------------------------------------
+
+// A plant is made of branches, and a branch is a smooth curve through a line of nodes. Only its
+// tip moves, a small part of a cell in each step. Stems are too thin to fill cells of the grid.
+// Instead, they mark the cells they run through. So sand and water can flow around them, and
+// fire and lava can still touch them. The shaders draw the curve itself, with leaves and flowers.
+const VINE = findMaterial("Vine");
+const BURNING_VINE = findMaterial("Burning Vine");
+const DRINKING = REACTIONS.find(({ grows }) => grows);
+const DRINK = findMaterial(DRINKING.meets);
+const SPREADING = REACTIONS.find(({ spreads }) => spreads);
+
+const MAX_PLANTS = 200;
+const MAX_PLANT_NODES = 150;
+const MAX_NODES = 9000;
+const NODE_LENGTH = 2.5 * UNIT; // Cells.
+const TENDRIL_NODE_LENGTH = 1.2 * UNIT; // These have tighter curves.
+const GROWTH_SPEED = (7 / 60) * UNIT; // Cells per step.
+const GROWTH_PER_DRINK = (DRINKING.grows / UNIT_AREA) * UNIT; // Cells of stem for a cell of water.
+const WATER_RESERVE = 9 * UNIT; // It stops drinking when it has enough for this much stem.
+const MAX_LENGTH = 230 * UNIT; // Of one branch.
+const ROOT_SPACING = 3 * UNIT;
+const TOP_MARGIN = 9 * UNIT; // Plants stop below the upper edge.
+const MAX_LEVEL_NODES = 10;
+const WITHER_TIME = 1.6; // Seconds.
+const BURN_TIME = MATERIALS[BURNING_VINE].lifetime;
+
+const plants = []; // { branches, water, nodeCount, x, y, age, loose }
+const flowers = []; // { x, y, angle, size, color, petals, phase, age, fade, end }
+
+// What the shaders need to know about each node, see createPlantRenderer(). Each one holds the piece
+// of the curve that ends there, and maybe a leaf.
+const NODE_VALUES = 15;
+const NODE_PAGE = 128; // Nodes that are copied to the graphics card together.
+const nodeData = new Float32Array(MAX_NODES * NODE_VALUES);
+const changedPages = new Uint8Array(Math.ceil(MAX_NODES / NODE_PAGE));
+const nodeBranch = new Array(MAX_NODES).fill(null);
+const nodeOrder = new Uint16Array(MAX_NODES); // Position in its branch.
+const nodeState = new Uint8Array(MAX_NODES);
+const FREE = 0;
+const ALIVE = 1;
+const WITHERING = 2;
+const BURNING = 3;
+let nodeCount = 0;
+const freeNodes = [];
+const stemNode = new Uint16Array(CELL_COUNT); // The node that runs through a cell, plus 1, or 0.
+const STEM_LIGHT = 0.075; // Of each node.
+
+// For each branch: how long it looks and how bright its tip is.
+const BRANCH_COLUMNS = 64;
+const MAX_BRANCHES = 4096;
+const branchData = new Float32Array(MAX_BRANCHES * 2);
+let branchCount = 0;
+const freeBranches = [];
+let branchesChanged = true;
+
+const endingNodes = []; // { node, time }
+const endingBranches = []; // { slot, time }
+const flames = []; // Nodes that catch fire soon: { node, step }
+
+// How many nodes there are in each part of the screen, so plants leave room between them.
+const CROWD_SIZE = 6 * UNIT; // Cells.
+const CROWD_LIMIT = 5;
+const crowdWidth = Math.ceil(WIDTH / CROWD_SIZE);
+const crowd = new Uint8Array(crowdWidth * Math.ceil(HEIGHT / CROWD_SIZE));
+
+function getCrowdCell(x, y) {
+  return Math.floor(y / CROWD_SIZE) * crowdWidth + Math.floor(x / CROWD_SIZE);
+}
+
+function getCrowd(x, y) {
+  return isInside(x, y) ? crowd[getCrowdCell(x, y)] : CROWD_LIMIT;
+}
+
+// What a cell holds for reactions: a stem if there is one and nothing covers it.
+function getContent(index) {
+  if (cells[index] !== EMPTY || stemNode[index] === 0) return cells[index];
+  return getStem(index);
+}
+
+function getStem(index) {
+  if (stemNode[index] === 0) return EMPTY;
+  const state = nodeState[stemNode[index] - 1];
+  return state === ALIVE ? VINE : state === BURNING ? BURNING_VINE : EMPTY;
+}
+
+function randomBetween(from, to) {
+  return from + Math.random() * (to - from);
+}
+
+// The shortest way from one angle to another.
+function getTurn(from, to) {
+  const turn = (to - from) % (Math.PI * 2);
+  return turn > Math.PI ? turn - Math.PI * 2 : turn < -Math.PI ? turn + Math.PI * 2 : turn;
+}
+
+function clearPlants() {
+  for (const list of [plants, flowers, endingNodes, endingBranches, flames, freeNodes, freeBranches, pollen]) {
+    list.length = 0;
+  }
+  nodeData.fill(0);
+  changedPages.fill(1);
+  nodeState.fill(FREE);
+  nodeBranch.fill(null);
+  crowd.fill(0);
+  stemNode.fill(0);
+  stemLight.fill(0);
+  seedsOfChunk.clear();
+  nodeCount = 0;
+  branchCount = 0;
+}
+
+function changeNode(node, position, ...values) {
+  nodeData.set(values, node * NODE_VALUES + position);
+  changedPages[(node / NODE_PAGE) | 0] = 1;
+}
+
+// A seed only sprouts where it lies still and has some room.
+function canSprout(x, y) {
+  const index = y * WIDTH + x;
+  return grounded[index] !== 0 && velocityY[index] === 0 && plants.length < MAX_PLANTS &&
+    nodeCount - freeNodes.length < MAX_NODES * 0.95 && getCrowd(x, y) < CROWD_LIMIT &&
+    plants.every((plant) => Math.hypot(plant.x - x, plant.y - y) > ROOT_SPACING);
+}
+
+function sprout(x, y) {
+  removeCell(x, y);
+  const plant = { branches: [], water: 5 * UNIT, nodeCount: 0, x: x + 0.5, y: y + 0.5, age: 0, loose: 0 };
+  plants.push(plant);
+  addBranch(plant, null, 0, {
+    x: plant.x, y: plant.y, heading: -Math.PI / 2 + randomSpread() * 0.3, limit: randomBetween(65, 150) * UNIT,
+  });
+}
+
+function addBranch(plant, parent, order, { x, y, heading, limit, side = 0, isTendril = false }) {
+  if (freeBranches.length === 0 && branchCount === MAX_BRANCHES) return;
+  const level = parent === null ? 0 : parent.level + 1;
+  const branch = {
+    plant, parent, order, level, x, y, heading, limit, side, isTendril,
+    slot: freeBranches.length > 0 ? freeBranches.pop() : branchCount++,
+    nodes: [], children: [], goal: heading, length: 0,
+    width: (isTendril ? 0.33 : [0.72, 0.5, 0.36][level]) * randomBetween(0.85, 1.15) * UNIT,
+    pace: GROWTH_SPEED * (isTendril ? 0.6 : [1, 0.75, 0.6][level]) * randomBetween(0.8, 1.2),
+    // Every branch sways in its own way.
+    wave: randomBetween(6, 12) * UNIT, sway: randomBetween(0.35, 0.8), phase: Math.random() * 6,
+    speed: 0, shown: 0, glow: 0, blocked: 0, levelNodes: 0, isDone: false, isStill: false, flower: null,
+    nextLeaf: randomBetween(3, 5) * UNIT, leafSide: randomSide(),
+    nextBranch: randomBetween(12, 24) * UNIT, branchSide: randomSide(),
+  };
+  branchData.fill(0, branch.slot * 2, branch.slot * 2 + 2);
+  if (!addNode(branch)) {
+    freeBranches.push(branch.slot);
+    return;
+  }
+  plant.branches.push(branch);
+  if (parent === null) claimCell(Math.floor(x), Math.floor(y), branch);
+  else parent.children.push(branch);
+}
+
+// Starts a new piece of the curve at the tip.
+function addNode(branch) {
+  if (freeNodes.length === 0 && nodeCount === MAX_NODES) return false;
+  const node = freeNodes.length > 0 ? freeNodes.pop() : nodeCount++;
+  const { x, y, heading } = branch;
+  changeNode(node, 0, x, y, heading, x, y, heading, branch.length, 0, branch.width, branch.slot,
+    0, ALIVE, 0, 0, Math.random() * 6);
+  nodeState[node] = ALIVE;
+  nodeBranch[node] = branch;
+  nodeOrder[node] = branch.nodes.length;
+  branch.nodes.push(node);
+  countNode(node, 1);
+  return true;
+}
+
+// Adds a node to the crowd and to the light around it, or removes it with -1.
+function countNode(node, change) {
+  const x = nodeData[node * NODE_VALUES];
+  const y = nodeData[node * NODE_VALUES + 1];
+  nodeBranch[node].plant.nodeCount += change;
+  crowd[getCrowdCell(x, y)] += change;
+  addLight(stemLight, x, y, (VINE * COLORS_PER_ROW + 90) * 3, STEM_LIGHT * change);
+  redrawCell(Math.floor(y) * WIDTH + Math.floor(x));
+}
+
+function growPlants() {
+  for (let i = plants.length - 1; i >= 0; i--) {
+    const plant = plants[i];
+    plant.age++;
+    if (plant.branches.length === 0) {
+      plants.splice(i, 1);
+      continue;
+    }
+    let canGrow = false;
+    for (let j = plant.branches.length - 1; j >= 0; j--) {
+      const branch = plant.branches[j];
+      if (!branch.isDone) canGrow = true;
+      if (!branch.isStill) growBranch(branch);
+    }
+    if (canGrow && plant.water < WATER_RESERVE) drink(plant);
+    if ((stepCount + i * 7) % 45 === 0) checkSupport(plant);
+  }
+  spreadFlames();
+  removeEnded();
+  updateFlowers();
+  updatePollen();
+}
+
+// Looks for water next to a few random parts of the plant. It continues where it found some.
+function drink(plant) {
+  for (let i = 0; i < 4; i++) {
+    if (i > 0 || nodeState[plant.source] !== ALIVE || nodeBranch[plant.source].plant !== plant) {
+      const { nodes } = plant.branches[(Math.random() * plant.branches.length) | 0];
+      plant.source = nodes[(Math.random() * nodes.length) | 0];
+    }
+    const index = findNear(plant.source, DRINK);
+    if (index < 0) continue;
+    removeCell(index % WIDTH, (index / WIDTH) | 0);
+    plant.water += GROWTH_PER_DRINK;
+    for (const branch of plant.branches) branch.isStill = false;
+    return;
+  }
+}
+
+// Returns a random cell of a material that touches this node, or -1.
+function findNear(node, id) {
+  const data = node * NODE_VALUES;
+  const position = Math.random();
+  const x = Math.floor(mix(nodeData[data], nodeData[data + 3], position)) + Math.round(randomSpread() * 2);
+  const y = Math.floor(mix(nodeData[data + 1], nodeData[data + 4], position)) + Math.round(randomSpread() * 2);
+  return isInside(x, y) && cells[y * WIDTH + x] === id ? y * WIDTH + x : -1;
+}
+
+function growBranch(branch) {
+  const { plant } = branch;
+  const last = branch.nodes[branch.nodes.length - 1];
+  const isGrowing = !branch.isDone && plant.water > 0 && nodeState[last] === ALIVE;
+  branch.speed += ((isGrowing ? branch.pace : 0) - branch.speed) * 0.04;
+  if (branch.speed < 0.001 * UNIT) branch.speed = 0;
+  branch.shown += (branch.length - branch.shown) * 0.05;
+  // Tips that wait for water still glow a little.
+  const glow = (branch.isDone || nodeState[last] !== ALIVE ? 0 : 0.3) + 0.7 * (branch.speed / branch.pace);
+  branch.glow += (glow - branch.glow) * (nodeState[last] === ALIVE ? 0.05 : 0.2);
+  branch.isStill = !isGrowing && branch.speed === 0 && Math.abs(branch.length - branch.shown) < 0.02 &&
+    Math.abs(branch.glow - glow) < 0.005;
+  branchData[branch.slot * 2] = branch.shown;
+  branchData[branch.slot * 2 + 1] = branch.glow;
+  branchesChanged = true;
+  if (branch.speed === 0 || branch.isDone || nodeState[last] !== ALIVE) return;
+
+  if (branch.isTendril) {
+    // Curls up more and more.
+    const part = branch.length / branch.limit;
+    branch.heading += (branch.side * (0.02 + 0.62 * part ** 1.6) * branch.speed) / UNIT;
+  } else {
+    branch.heading += getTurn(branch.heading, branch.goal) * (1 - Math.exp(-branch.speed / (3.5 * UNIT)));
+  }
+  const x = branch.x + Math.cos(branch.heading) * branch.speed;
+  const y = branch.y + Math.sin(branch.heading) * branch.speed;
+  if (!(branch.isTendril ? isInside(x, y) : claimWay(branch, Math.floor(x), Math.floor(y)))) {
+    // Turns away from whatever is in the way, or gives up.
+    branch.blocked++;
+    steer(branch);
+    branch.heading += getTurn(branch.heading, branch.goal) * 0.2;
+    if (branch.blocked > 40 || branch.isTendril) finishBranch(branch);
+    return;
+  }
+  branch.x = x;
+  branch.y = y;
+  branch.length += branch.speed;
+  branch.blocked = 0;
+  plant.water = Math.max(plant.water - branch.speed, 0);
+  const data = last * NODE_VALUES;
+  const length = nodeData[data + 7] + branch.speed;
+  changeNode(last, 3, x, y, branch.heading, branch.length, length);
+  if (length < (branch.isTendril ? TENDRIL_NODE_LENGTH : NODE_LENGTH)) return;
+
+  // Grows along the lower side of something for a while, but not forever.
+  const isLevel = Math.abs(Math.cos(branch.heading)) > 0.85;
+  branch.levelNodes = isLevel ? branch.levelNodes + 1 : 0;
+
+  if (!branch.isTendril) {
+    // It gets longer with something to hold on to.
+    const isClimbing = isHold(x - 3.5 * UNIT, y) || isHold(x + 3.5 * UNIT, y);
+    if (isClimbing) branch.limit = Math.min(branch.limit + NODE_LENGTH * 0.8, MAX_LENGTH);
+    steer(branch);
+    addLeaf(branch, last);
+    addSideBranch(branch);
+  }
+  if (branch.length >= branch.limit || plant.nodeCount >= MAX_PLANT_NODES ||
+    branch.levelNodes > MAX_LEVEL_NODES || y < TOP_MARGIN || getCrowd(x, y) >= CROWD_LIMIT ||
+    !addNode(branch)) finishBranch(branch);
+}
+
+// Marks the cells from the tip to its next place. They always touch side by side.
+function claimWay(branch, x, y) {
+  const oldX = Math.floor(branch.x);
+  const oldY = Math.floor(branch.y);
+  if (x === oldX && y === oldY) return true;
+  if (x !== oldX && y !== oldY && !claimCell(x, oldY, branch) && !claimCell(oldX, y, branch)) return false;
+  return claimCell(x, y, branch);
+}
+
+function claimCell(x, y, branch) {
+  if (!isInside(x, y)) return false;
+  const index = y * WIDTH + x;
+  const id = cells[index];
+  if ((id !== EMPTY && IS_FIXED[id] !== 0) || IS_MOLTEN[id] !== 0) return false;
+  if (stemNode[index] === 0) stemNode[index] = branch.nodes[branch.nodes.length - 1] + 1;
+  return true;
+}
+
+// Chooses where to grow next: upward with some swaying, along walls and wood, around what is in
+// the way and toward free space.
+function steer(branch) {
+  const { x, y, heading, length } = branch;
+  const wish = -Math.PI / 2 + branch.side * 0.75 * Math.exp(-length / (26 * UNIT)) +
+    branch.sway * Math.sin(length / branch.wave + branch.phase) +
+    0.25 * Math.sin((length / branch.wave) * 2.3 + branch.phase * 3);
+  let best = -Infinity;
+  for (let i = -4; i <= 4; i++) {
+    const angle = heading + i * 0.3;
+    const dx = Math.cos(angle) * UNIT;
+    const dy = Math.sin(angle) * UNIT;
+    let score = Math.cos(angle - wish) - Math.abs(i) * 0.05 + Math.random() * 0.08;
+    score -= rateCell(x + dx * 2, y + dy * 2) * 3 + rateCell(x + dx * 4, y + dy * 4) * 1.2 +
+      rateCell(x + dx * 6, y + dy * 6) * 0.5;
+    score -= getCrowd(x + dx * 8, y + dy * 8) * 0.15;
+    // Something to hold on to, on one of both sides.
+    for (const side of [-1, 1]) {
+      const besideX = x + dx * 3 - dy * side * 2.2;
+      const besideY = y + dy * 3 + dx * side * 2.2;
+      if (isHold(besideX, besideY)) score += 1;
+      else if (isHold(besideX - dy * side * 4, besideY + dx * side * 4)) score += 0.6;
+      else if (isHold(besideX - dy * side * 10, besideY + dx * side * 10)) score += 0.3;
+    }
+    if (score <= best) continue;
+    best = score;
+    branch.goal = angle;
+  }
+}
+
+// How much this cell is in the way, from 0 to 1.
+function rateCell(x, y) {
+  x = Math.floor(x);
+  y = Math.floor(y);
+  if (!isInside(x, y)) return y < 0 ? 0 : 1;
+  const id = cells[y * WIDTH + x];
+  if (stemNode[y * WIDTH + x] !== 0) return 0.35;
+  if (id === EMPTY || id === DRINK) return 0;
+  return IS_FIXED[id] !== 0 || IS_MOLTEN[id] !== 0 ? 1 : 0.12;
+}
+
+function isHold(x, y) {
+  x = Math.floor(x);
+  y = Math.floor(y);
+  if (!isInside(x, y)) return false;
+  const id = cells[y * WIDTH + x];
+  return IS_STONE[id] !== 0 || IS_WOOD[id] !== 0;
+}
+
+function addLeaf(branch, node) {
+  if (branch.length < branch.nextLeaf) return;
+  branch.nextLeaf = branch.length + randomBetween(3, 6.5) * UNIT;
+  branch.leafSide = -branch.leafSide;
+  changeNode(node, 12, branch.heading + branch.leafSide * randomBetween(0.7, 1.25),
+    randomBetween(3, 5.2) * [1, 0.85, 0.7][branch.level] * UNIT);
+}
+
+function addSideBranch(branch) {
+  const { plant, level, x, y, heading, length, limit } = branch;
+  if (level > 1 || length < branch.nextBranch) return;
+  branch.nextBranch = length + randomBetween(9, 20) * (level + 1) * UNIT;
+  const side = branch.branchSide;
+  branch.branchSide = Math.random() < 0.8 ? -side : side;
+  const angle = heading + side * randomBetween(0.6, 1.05);
+  const isTendril = Math.random() < 0.28;
+  const reach = (isTendril ? 5 : 9) * UNIT;
+  if (getCrowd(x + Math.cos(angle) * reach, y + Math.sin(angle) * reach) > CROWD_LIMIT / 2) return;
+  const longest = isTendril ? randomBetween(11, 18) * UNIT :
+    Math.min((limit - length) * 0.6 + 10 * UNIT, randomBetween(20, 60) * UNIT / (level + 1));
+  addBranch(plant, branch, branch.nodes.length - 1, { x, y, heading: angle, limit: longest, side, isTendril });
+}
+
+const FLOWER_COLORS = [HOT_PINK, ULTRAVIOLET, NEON_ORANGE, ELECTRIC_YELLOW, [0, 224, 255], [255, 90, 220]];
+
+function finishBranch(branch) {
+  branch.isDone = true;
+  const { x, y, length, level } = branch;
+  if (branch.isTendril || length < 10 * UNIT || Math.random() > [1, 0.7, 0.4][level]) return;
+  if (flowers.length >= MAX_FLOWERS || flowers.some((other) => Math.hypot(other.x - x, other.y - y) < 8 * UNIT)) return;
+  branch.flower = {
+    x, y, angle: branch.heading + randomSpread() * 0.4, size: randomBetween(3.4, 5.4) * [1, 0.9, 0.75][level] * UNIT,
+    color: FLOWER_COLORS[(Math.random() * FLOWER_COLORS.length) | 0], petals: 5 + ((Math.random() * 2.4) | 0),
+    phase: Math.random() * 6, age: 0, fade: 1, end: 0,
+  };
+  flowers.push(branch.flower);
+}
+
+// A plant holds on to the ground at its root and to all walls and wood it touches. If all of that
+// is gone, it withers.
+function checkSupport(plant) {
+  const isHeld = () => {
+    for (let distance = 0; distance <= 4 * UNIT; distance++) {
+      const y = Math.floor(plant.y) + distance;
+      if (y >= HEIGHT) return true;
+      const id = cells[y * WIDTH + Math.floor(plant.x)];
+      if (id !== EMPTY && IS_LIQUID[id] === 0) return true;
+    }
+    return plant.branches.some(({ nodes }) => nodes.some((node) => {
+      const x = nodeData[node * NODE_VALUES + 3];
+      const y = nodeData[node * NODE_VALUES + 4];
+      return isHold(x - 3 * UNIT, y) || isHold(x + 3 * UNIT, y) || isHold(x, y - 3 * UNIT) || isHold(x, y + 3 * UNIT);
+    }));
+  };
+  plant.loose = isHeld() ? 0 : plant.loose + 1;
+  if (plant.loose > 2) detach(plant.branches[0], 0);
+}
+
+// Removes the marks of a node from the grid.
+function clearMarks(node) {
+  const data = node * NODE_VALUES;
+  const [x1, y1, , x2, y2] = nodeData.subarray(data, data + 5);
+  for (let y = Math.floor(Math.min(y1, y2)) - 1; y <= Math.max(y1, y2) + 1; y++) {
+    for (let x = Math.floor(Math.min(x1, x2)) - 1; x <= Math.max(x1, x2) + 1; x++) {
+      if (isInside(x, y) && stemNode[y * WIDTH + x] === node + 1) stemNode[y * WIDTH + x] = 0;
+    }
+  }
+}
+
+// This piece disappears at once, and all that grew out of it withers.
+function cutStem(node) {
+  endNode(node, WITHERING, -0.7 * WITHER_TIME);
+  detach(nodeBranch[node], nodeOrder[node]);
+}
+
+// Lets a node fade away.
+function endNode(node, state, delay) {
+  nodeState[node] = state;
+  changeNode(node, 10, effectTime + delay, state);
+  countNode(node, -1);
+  endingNodes.push({ node, time: effectTime + delay + (state === BURNING ? BURN_TIME : WITHER_TIME) });
+  if (state !== BURNING) clearMarks(node);
+  const { flower, nodes } = nodeBranch[node];
+  if (flower !== null && node === nodes[nodes.length - 1]) flower.end ||= state;
+}
+
+// Separates the end of a branch, starting with the node at "order", from the rest of the plant.
+// What is left can grow again.
+function detach(branch, order, delay = 0) {
+  branch.glow = 0;
+  if (branch.flower !== null) {
+    branch.flower.end ||= WITHERING;
+    branch.flower = null;
+  }
+  for (const node of branch.nodes.splice(order)) {
+    if (nodeState[node] !== ALIVE) continue;
+    delay += 0.012;
+    endNode(node, WITHERING, delay);
+  }
+  const lost = branch.children.filter((child) => child.order >= order);
+  branch.children = branch.children.filter((child) => child.order < order);
+  for (const child of lost) detach(child, 0, delay);
+
+  const { plant, nodes } = branch;
+  branch.isStill = false;
+  if (nodes.length === 0) {
+    const position = plant.branches.indexOf(branch);
+    if (position < 0) return; // Already gone.
+    plant.branches.splice(position, 1);
+    endingBranches.push({ slot: branch.slot, time: effectTime + delay + BURN_TIME + 1 });
+    return;
+  }
+  const last = nodes[nodes.length - 1];
+  if (nodeState[last] !== ALIVE) return;
+  const data = last * NODE_VALUES;
+  [branch.x, branch.y, branch.heading, branch.length] = nodeData.subarray(data + 3, data + 7);
+  branch.nextLeaf = branch.length + 3 * UNIT;
+  branch.nextBranch = branch.length + 8 * UNIT;
+  branch.isDone = !addNode(branch);
+}
+
+// Burning stems do everything that is in the table of reactions.
+function burnStem(node) {
+  const data = node * NODE_VALUES;
+  const position = Math.random();
+  const x = Math.floor(mix(nodeData[data], nodeData[data + 3], position));
+  const y = Math.floor(mix(nodeData[data + 1], nodeData[data + 4], position));
+  const age = (effectTime - nodeData[data + 10]) / BURN_TIME;
+  if (age > 0.8) return;
+  addLight(lightPulses, x, y, (BURNING_VINE * COLORS_PER_ROW + 100) * 3, 0.035 * (1 - age));
+  for (let i = 0; i < 4; i++) {
+    const nextX = x + NEIGHBOR_X[i];
+    const nextY = y + NEIGHBOR_Y[i];
+    if (!isInside(nextX, nextY)) continue;
+    const reactions = reactionsOfPair[BURNING_VINE * MATERIALS.length + cells[nextY * WIDTH + nextX]];
+    if (reactions === null) continue;
+    for (const reaction of reactions) {
+      if (Math.random() >= reaction.chance * (1 - age)) continue;
+      applyReaction(reaction, x, y, nextX, nextY);
+      if (reaction.turnsInto < 0) continue;
+      // It went out.
+      changeNode(node, 10, Math.min(nodeData[data + 10], effectTime - BURN_TIME * 0.8));
+      return;
+    }
+  }
+  reactFar(x, y, BURNING_VINE);
+}
+
+function igniteAt(x, y) {
+  const node = stemNode[y * WIDTH + x] - 1;
+  if (node >= 0 && nodeState[node] === ALIVE) ignite(node);
+}
+
+// Fire runs along the stem in all directions, but not into water.
+function ignite(node) {
+  endNode(node, BURNING, 0);
+  const branch = nodeBranch[node];
+  const order = nodeOrder[node];
+  const next = [branch.nodes[order - 1], branch.nodes[order + 1]];
+  if (order === 0 && branch.parent !== null) next.push(branch.parent.nodes[branch.order]);
+  for (const child of branch.children) if (child.order === order) next.push(child.nodes[0]);
+  const delay = (NODE_LENGTH * 60) / (SPREADING.spreads * UNIT);
+  for (const other of next) {
+    if (other !== undefined && nodeState[other] === ALIVE) {
+      flames.push({ node: other, step: stepCount + delay * randomBetween(0.6, 1.4) });
+    }
+  }
+}
+
+function spreadFlames() {
+  for (let i = flames.length - 1; i >= 0; i--) {
+    const { node, step } = flames[i];
+    if (step > stepCount) continue;
+    flames[i] = flames[flames.length - 1];
+    flames.pop();
+    if (nodeState[node] !== ALIVE) continue;
+    const data = node * NODE_VALUES;
+    const x = Math.floor(nodeData[data + 3]);
+    const y = Math.floor(nodeData[data + 4]);
+    if (cells[y * WIDTH + x] !== WATER) ignite(node);
+  }
+}
+
+function removeEnded() {
+  for (let i = endingNodes.length - 1; i >= 0; i--) {
+    const { node, time } = endingNodes[i];
+    if (nodeState[node] === BURNING && (node + stepCount) % SLOW_TURNS === 0) burnStem(node);
+    if (time > effectTime) continue;
+    endingNodes[i] = endingNodes[endingNodes.length - 1];
+    endingNodes.pop();
+    clearMarks(node);
+    const branch = nodeBranch[node];
+    const order = nodeOrder[node];
+    if (branch.nodes[order] === node) detach(branch, order);
+    changeNode(node, 0, ...new Array(NODE_VALUES).fill(0));
+    nodeState[node] = FREE;
+    freeNodes.push(node);
+  }
+  for (let i = endingBranches.length - 1; i >= 0; i--) {
+    if (endingBranches[i].time > effectTime) continue;
+    freeBranches.push(endingBranches[i].slot);
+    endingBranches.splice(i, 1);
+  }
+}
+
+// Cuts everything inside a circle.
+function erasePlants(centerX, centerY, radius) {
+  for (let node = 0; node < nodeCount; node++) {
+    if (nodeState[node] !== ALIVE && nodeState[node] !== BURNING) continue;
+    const x = nodeData[node * NODE_VALUES + 3];
+    const y = nodeData[node * NODE_VALUES + 4];
+    if (Math.hypot(x - centerX, y - centerY) >= radius) continue;
+    if (nodeState[node] === ALIVE) cutStem(node);
+    else changeNode(node, 8, 0);
+  }
+}
+
+// Whatever falls onto a stem slows down and goes past it on one side. Looking at two places on
+// the way is enough, because everything that falls passes many stems.
+function deflect(x, startY, y, index) {
+  if (stemNode[index] === 0 && stemNode[((startY + y) >> 1) * WIDTH + x] === 0) return;
+  velocityY[index] *= 0.5;
+  velocityX[index] = velocityX[index] * 0.5 + randomSpread() * 1.1 * UNIT;
+}
+
+// Flowers open slowly. Now and then, one of them releases a little pollen.
+const MAX_FLOWERS = 400;
+const OPENING = 5; // Seconds.
+const MAX_POLLEN = 40;
+const pollen = []; // { x, y, color, phase, age, pace, speedX, speedY }
+
+function updateFlowers() {
+  for (let i = flowers.length - 1; i >= 0; i--) {
+    const flower = flowers[i];
+    flower.age += 1 / 60;
+    if (flower.end !== 0) flower.fade -= 1 / 45;
+    if (flower.fade <= 0) {
+      flowers.splice(i, 1);
+      continue;
+    }
+    addColor(lightPulses, flower.x, flower.y, flower.color, 0.007 * getOpenness(flower) * getPulse(flower) * flower.fade);
+  }
+  if (flowers.length === 0 || pollen.length >= MAX_POLLEN || Math.random() > Math.min(flowers.length * 0.003, 0.1)) return;
+  const flower = flowers[(Math.random() * flowers.length) | 0];
+  if (getOpenness(flower) < 0.95 || flower.end !== 0) return;
+  for (let i = 1 + Math.random() * 3; i > 1; i--) {
+    pollen.push({
+      x: flower.x + randomSpread() * 0.4 * flower.size, y: flower.y + randomSpread() * 0.4 * flower.size,
+      color: flower.color, phase: Math.random() * 6, age: 0, pace: 1 / randomBetween(240, 420),
+      speedX: randomSpread() * 0.06 * UNIT, speedY: -randomBetween(0.05, 0.13) * UNIT,
+    });
+  }
+}
+
+function getOpenness(flower) {
+  const part = Math.min(flower.age / OPENING, 1);
+  return part * part * (3 - 2 * part);
+}
+
+function getPulse(flower) {
+  return 0.92 + 0.08 * Math.sin(effectTime * 1.4 + flower.phase);
+}
+
+function updatePollen() {
+  for (let i = pollen.length - 1; i >= 0; i--) {
+    const speck = pollen[i];
+    speck.age += speck.pace;
+    speck.phase += 0.03;
+    speck.x += speck.speedX + Math.sin(speck.phase) * 0.06 * UNIT;
+    speck.y += speck.speedY + Math.cos(speck.phase * 0.7) * 0.03 * UNIT;
+    if (speck.age >= 1 || !isInside(speck.x, speck.y)) pollen.splice(i, 1);
+  }
+}
+
+// Light of the growing tips. The stems shine like any other material with "light".
+function lightTips() {
+  for (const { branches } of plants) {
+    for (const { speed, pace, x, y, isTendril } of branches) {
+      if (speed > 0 && !isTendril) addColor(lightPulses, x, y, TIP_COLOR, (0.003 * speed) / pace);
+    }
+  }
+}
+
+const TIP_COLOR = [150, 255, 130];
+
 // --- Ripples and auto mode -------------------------------------------------
 
 // Waves on liquid surfaces: one height and one speed per unit of width, which
@@ -1766,6 +2461,7 @@ const lightBytes = new Uint8Array(lightWidth * lightHeight * 4); // Ready to be 
 const lightSize = lightWidth * lightHeight * 3;
 const lightSource = new Float32Array(lightSize); // Light of the grains in each cell.
 const lightPulses = new Float32Array(lightSize); // Short flashes that fade out.
+const stemLight = new Float32Array(lightSize); // Light of all vines, always up to date.
 const light = new Float32Array(lightSize); // Follows both with a delay.
 const lightCore = new Float32Array(lightSize); // Slightly blurred.
 const lightHalo = new Float32Array(lightSize); // Strongly blurred.
@@ -1782,6 +2478,15 @@ function addLight(target, x, y, color, amount) {
   target[index + 1] += colorTable[color + 1] * amount;
   target[index + 2] += colorTable[color + 2] * amount;
 }
+
+function addColor(target, x, y, [red, green, blue], amount) {
+  const index = getLightCell(x, y);
+  target[index] += red * amount;
+  target[index + 1] += green * amount;
+  target[index + 2] += blue * amount;
+}
+
+const seedsOfChunk = new Map(); // Seeds are drawn a little larger than a cell.
 
 const TRAIL = 0.72; // How much of a light trail is left after one step.
 const upload = new Uint8Array(CHUNKS_X * CHUNKS_Y); // Chunks with new pixels.
@@ -1868,6 +2573,7 @@ function drawChunk(chunkX, chunkY, chunk) {
   let isChanging = false; // True if it has to be drawn again in the next frame.
   let isCooling = false;
   let isReshaped = false;
+  seedsOfChunk.delete(chunk);
 
   for (let y = top; y < bottom; y++) {
     for (let x = left; x < right; x++) {
@@ -1875,6 +2581,10 @@ function drawChunk(chunkX, chunkY, chunk) {
       const id = cells[index];
       const oldAlpha = pixels[index] >>> 24;
       if (IS_GLOWING[id] !== 0) {
+        if (id === SEED) {
+          if (!seedsOfChunk.has(chunk)) seedsOfChunk.set(chunk, []);
+          seedsOfChunk.get(chunk).push(index);
+        }
         if (oldAlpha < STONE) isReshaped = true;
         if (isSolidMark(oldAlpha)) restoned[chunk] = 1;
         if (heat[index] === 0 && velocityY[index] <= FALLING_SPEED) {
@@ -2029,6 +2739,7 @@ function measureLightCell(left, top) {
   liquidShare[(top / LIGHT_SCALE) * CHUNKS_X * 2 + left / LIGHT_SCALE] =
     liquids + empties > 0 ? liquids / (liquids + empties) : -1;
   const target = getLightCell(left, top);
+  for (let i = 0; i < 3; i++) lightSource[target + i] += stemLight[target + i];
   if (hotCount > 0) {
     const amount = Math.sqrt(hotCount * 2) / LIGHT_SCALE / hotCount;
     lightSource[target] += hotRed * amount;
@@ -3027,6 +3738,250 @@ void main() {
   result += (dither - 0.5) / 255.0 * step(0.002, result.a);
 }`;
 
+// Step 7: the vines. They are drawn as curves on top of the finished picture, so they are sharp
+// at every size. Fire, steam and smoke still have to be in front of them.
+const PLANT_CORNERS = `#version 300 es
+precision highp float;
+uniform highp sampler2D branches;
+uniform vec4 view;
+uniform vec2 canvasSize;
+uniform float unit;
+uniform float time;
+uniform bool isLive; // What burns or withers is not part of the picture that is kept.
+out vec2 position; // On the grid, 0 to 1.
+
+void place(vec2 cell) {
+  position = cell / vec2(${WIDTH}, ${HEIGHT});
+  gl_Position = vec4((view.xy + position * view.zw) / canvasSize * vec2(2, -2) + vec2(-1, 1), 0.0, 1.0);
+}
+
+vec2 getBranch(float slot) {
+  int i = int(slot + 0.5);
+  return texelFetch(branches, ivec2(i % ${BRANCH_COLUMNS}, i / ${BRANCH_COLUMNS}), 0).rg;
+}
+
+// How far a node has withered or burnt, 0 to 1.
+float getEnd(vec2 ending) {
+  if (ending.y < ${WITHERING}.0 - 0.5) return 0.0;
+  if (!isLive) return 1.0;
+  return clamp((time - ending.x) / (ending.y > ${BURNING}.0 - 0.5 ? ${BURN_TIME.toFixed(2)} : ${WITHER_TIME.toFixed(2)}), 0.0, 1.0);
+}`;
+
+const PLANT_START = `${SHADER_START}
+in vec2 position;
+uniform sampler2D airPicture;
+uniform bool hasPuffs;
+uniform float unit;
+uniform float time;
+uniform float pixels; // Pixels per cell.
+out vec4 result;
+
+// "color" is what covers the picture and "glow" what is only added to it.
+void show(vec3 color, float alpha, vec3 glow) {
+  vec4 puffs = hasPuffs ? textureLod(airPicture, position, 0.0) : vec4(0.0);
+  result = vec4((color * alpha + glow) * (1.0 - puffs.a) + puffs.rgb * alpha, alpha);
+}
+
+vec3 getEmber(float burnt, float flicker) {
+  vec3 color = mix(vec3(1.0, 0.78, 0.30), vec3(1.0, 0.36, 0.06), smoothstep(0.0, 0.18, burnt));
+  color = mix(color, vec3(0.62, 0.10, 0.02), smoothstep(0.25, 0.70, burnt));
+  color = mix(color, vec3(0.10, 0.05, 0.04), smoothstep(0.65, 0.95, burnt));
+  return color * (0.85 + 0.15 * flicker);
+}`;
+
+// Copies the picture of the vines to the screen.
+const PLANT_PICTURE = `${SHADER_START}
+uniform sampler2D plantPicture;
+uniform sampler2D airPicture;
+uniform bool hasPuffs;
+uniform vec2 corner;
+out vec4 result;
+void main() {
+  ivec2 pixel = ivec2(gl_FragCoord.xy - corner);
+  result = texelFetch(plantPicture, pixel, 0);
+  if (!hasPuffs || max(result.a, max(result.r, result.g)) == 0.0) return;
+  vec2 position = (vec2(pixel) + 0.5) / vec2(textureSize(plantPicture, 0));
+  vec4 puffs = textureLod(airPicture, vec2(position.x, 1.0 - position.y), 0.0);
+  result.rgb = result.rgb * (1.0 - puffs.a) + puffs.rgb * result.a;
+}`;
+
+const STEM_CORNERS = `${PLANT_CORNERS}
+in vec3 start; // Position and direction.
+in vec3 end;
+in vec4 stem; // Distance from the start of the branch, length, width, branch.
+in vec2 ending; // Time and kind.
+out float across;
+out float along;
+out float radius;
+out float reach;
+out float shine;
+out float faded;
+flat out float isBurning;
+void main() {
+  bool isEnd = gl_VertexID > 1;
+  float side = float(gl_VertexID & 1) * 2.0 - 1.0;
+  vec3 point = isEnd ? end : start;
+  vec2 branch = getBranch(stem.w);
+  along = isEnd ? stem.x : stem.x - stem.y;
+  float left = branch.r - along; // How far away the tip is.
+  // Thin at the tip. As it grows on, the older parts get thicker.
+  radius = stem.z * (0.36 + 0.64 * (1.0 - exp(-max(left, 0.0) / (18.0 * unit)))) *
+    clamp((left + 3.5 * unit) / (3.5 * unit), 0.1, 1.0);
+  shine = branch.g * exp(-max(left, 0.0) / (4.0 * unit));
+  faded = getEnd(ending);
+  isBurning = float(ending.y > ${BURNING}.0 - 0.5);
+  radius *= isBurning > 0.5 ? 1.0 - 0.9 * smoothstep(0.55, 1.0, faded) : 1.0 - faded;
+  // The glow gets narrow at the tip, where a point of light takes over.
+  reach = stem.z > 0.0 ? radius + min(stem.z * 4.2, 2.5 * unit) * smoothstep(-1.0 * unit, 5.0 * unit, left) + 0.02 : 0.0;
+  across = side * reach;
+  vec2 cell = point.xy + vec2(-sin(point.z), cos(point.z)) * across;
+  if (isBurning < 0.5) cell.y += faded * faded * 4.0 * unit;
+  place(cell);
+}`;
+
+const STEMS = `${PLANT_START}
+in float across;
+in float along;
+in float radius;
+in float reach;
+in float shine;
+in float faded;
+flat in float isBurning;
+void main() {
+  float distance = abs(across);
+  float thick = max(radius, 0.7 / pixels); // At least a pixel wide, but fainter.
+  float alpha = clamp((thick - distance) * pixels + 0.5, 0.0, 1.0) * min(radius / thick, 1.0);
+  float middle = clamp(1.0 - distance / thick, 0.0, 1.0);
+  vec3 color = mix(vec3(0.05, 0.56, 0.17), vec3(0.36, 1.0, 0.36), smoothstep(0.0, 0.85, middle));
+  color = mix(color, vec3(0.86, 1.0, 0.74), 0.75 * shine);
+  float soft = max(1.0 - distance / reach, 0.0);
+  vec3 glow = vec3(0.10, 0.95, 0.30) * soft * soft * soft * (0.20 + 0.42 * shine);
+  if (isBurning > 0.5) {
+    float flicker = sin(along * 0.23 + time * 7.0) * sin(along * 0.11 - time * 4.0);
+    color = getEmber(faded, flicker);
+    glow = vec3(1.0, 0.30, 0.04) * soft * soft * soft * 0.55 * (1.0 - smoothstep(0.1, 0.75, faded));
+  } else {
+    color = mix(color, vec3(0.20, 0.22, 0.10), smoothstep(0.0, 0.6, faded));
+    glow *= 1.0 - faded;
+  }
+  show(color, alpha, glow * (1.0 - alpha));
+}`;
+
+const LEAF_CORNERS = `${PLANT_CORNERS}
+in vec3 end;
+in vec4 stem;
+in vec2 ending;
+in vec3 leaf; // Direction, size, and a random number.
+out vec2 spot; // Along the leaf from 0 to 1, and across it.
+out float faded;
+flat out float shade;
+flat out float isBurning;
+void main() {
+  // It unfolds while the tip grows on, and moves a little in the air.
+  float left = getBranch(stem.w).r - stem.x;
+  faded = getEnd(ending);
+  isBurning = float(ending.y > ${BURNING}.0 - 0.5);
+  float size = leaf.y * smoothstep(0.0, 13.0 * unit, left) *
+    (isBurning > 0.5 ? 1.0 - smoothstep(0.02, 0.35, faded) : 1.0 - faded);
+  float angle = leaf.x + 0.07 * sin(time * 1.1 + leaf.z) + faded * 0.9;
+  shade = fract(leaf.z);
+  spot = vec2(gl_VertexID > 1 ? 1.08 : -0.08, float(gl_VertexID & 1) * 0.62 - 0.31);
+  vec2 direction = vec2(cos(angle), sin(angle));
+  vec2 cell = end.xy + (direction * spot.x + vec2(-direction.y, direction.x) * spot.y) * size;
+  if (isBurning < 0.5) cell.y += faded * faded * 6.0 * unit;
+  place(cell);
+}`;
+
+const LEAVES = `${PLANT_START}
+in vec2 spot;
+in float faded;
+flat in float shade;
+flat in float isBurning;
+void main() {
+  float x = clamp(spot.x, 0.0, 1.0);
+  // Slightly bent, round at the stem and pointed at the end.
+  float y = spot.y - (shade - 0.5) * 0.20 * sin(3.14159 * x);
+  float inside = 0.25 * sin(3.14159 * pow(x, 0.72)) * (1.0 - 0.25 * x) - abs(y);
+  float alpha = clamp(inside / max(fwidth(inside), 1e-4) + 0.5, 0.0, 1.0);
+  float rib = 1.0 - smoothstep(0.0, 0.045, abs(y));
+  vec3 color = mix(vec3(0.03, 0.40, 0.15), vec3(0.20, 0.90, 0.32), 0.25 + 0.55 * x + 0.2 * shade);
+  color = mix(color, vec3(0.62, 1.0, 0.55), 0.45 * rib * (1.0 - x));
+  if (isBurning > 0.5) color = getEmber(faded * 1.6, 0.0);
+  else color = mix(color, vec3(0.20, 0.20, 0.08), smoothstep(0.0, 0.6, faded));
+  show(color, alpha, vec3(0.0));
+}`;
+
+// Flowers, seeds and points of light: one square for each.
+const FLOWER_CORNERS = `${PLANT_CORNERS}
+in vec4 shape; // Position, radius and angle.
+in vec4 look; // Kind, how open or bright it is, number of petals, how burnt it is.
+in vec3 color;
+out vec2 spot;
+flat out vec4 kind;
+flat out vec3 tint;
+flat out float scale;
+void main() {
+  spot = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
+  kind = look;
+  tint = color;
+  scale = shape.z;
+  float c = cos(shape.w);
+  float s = sin(shape.w);
+  place(shape.xy + mat2(c, s, -s, c) * spot * shape.z);
+}`;
+
+const SPOT = 0;
+const SEED_SHAPE = 1;
+const FLOWER_SHAPE = 2;
+const FLOWER_MARGIN = 1.5; // The square is larger than the flower, for its glow.
+
+const FLOWERS = `${PLANT_START}
+in vec2 spot;
+flat in vec4 kind;
+flat in vec3 tint;
+flat in float scale; // Radius in cells.
+
+// A ring of rounded petals. Red is how much it covers and green is brighter inside a petal.
+vec2 getPetals(float distance, float wave, float open) {
+  float edge = mix(0.30, 0.42, open) + mix(0.25, 0.58, open) * sqrt(wave);
+  float sharp = pixels * scale / ${FLOWER_MARGIN.toFixed(2)};
+  return vec2(clamp((edge - distance) * sharp + 0.5, 0.0, 1.0),
+    smoothstep(0.0, 0.7, wave) * (0.55 + 0.45 * clamp(distance, 0.0, 1.0)));
+}
+
+void main() {
+  float distance = length(spot);
+  if (distance > 1.0) discard;
+  float soft = (1.0 - distance) * (1.0 - distance);
+  if (kind.x < 0.5) { // A point of light with a bright middle.
+    float core = smoothstep(0.34, 0.10, distance);
+    show(vec3(0.0), 0.0, (tint * soft * 0.55 + mix(tint, vec3(1.0), 0.55) * core) * kind.y);
+    return;
+  }
+  if (kind.x < 1.5) { // A seed.
+    vec2 p = spot * 2.2;
+    float inside = 1.0 - length(p * vec2(1.35 + 0.25 * p.y, 0.95));
+    float alpha = clamp(inside / fwidth(inside) + 0.5, 0.0, 1.0);
+    show(tint * (0.55 + 0.6 * smoothstep(0.0, 0.8, inside)), alpha, tint * soft * 0.25 * (1.0 - alpha));
+    return;
+  }
+  float open = kind.y;
+  vec2 p = spot * ${FLOWER_MARGIN.toFixed(2)};
+  float angle = atan(p.y, p.x) * kind.z * 0.5;
+  vec2 outer = getPetals(length(p), abs(cos(angle)), open);
+  vec2 inner = getPetals(length(p) / 0.62, abs(sin(angle)), open);
+  vec3 color = tint * mix(0.50, 1.0, outer.y);
+  color = mix(color, vec3(1.0), 0.16 * outer.y * smoothstep(0.45, 0.95, length(p))); // Lighter at the rim.
+  color = mix(color, mix(tint, vec3(1.0), 0.30) * mix(0.62, 1.08, inner.y), inner.x);
+  float middle = length(p) / 0.24;
+  float heart = clamp((1.0 - middle) / fwidth(middle) + 0.5, 0.0, 1.0) * smoothstep(0.2, 0.7, open);
+  color = mix(color, mix(vec3(1.0, 0.93, 0.62), vec3(1.0, 0.70, 0.22), middle * middle), heart);
+  color = mix(color, vec3(0.35, 0.85, 0.35), 0.75 * (1.0 - smoothstep(0.0, 0.45, open))); // A bud.
+  if (kind.w > 0.0) color = mix(color, getEmber(kind.w, 0.0), min(kind.w * 3.0, 1.0));
+  float alpha = max(outer.x, inner.x);
+  show(color, alpha, tint * soft * 0.62 * open * (1.0 - kind.w) * (1.0 - alpha));
+}`;
+
 // --- Rendering: graphics card ----------------------------------------------
 
 const canvas = document.getElementById("canvas");
@@ -3079,7 +4034,7 @@ function createTarget(texture) {
 // Every texture keeps its own unit, so nothing has to be bound again later.
 const UNITS = { grid: 0, rows: 1, amounts: 2, liquids: 3, light: 4, pools: 5, waves: 6,
   stoneRows: 7, stones: 8, stoneSurface: 9, stonePicture: 10, woodSurface: 11, noise: 12, air: 13,
-  airPicture: 14, warmth: 15 };
+  airPicture: 14, warmth: 15, branches: 16, plantPicture: 17 };
 const halfWidth = Math.ceil(WIDTH / 2);
 const halfHeight = Math.ceil(HEIGHT / 2);
 
@@ -3163,6 +4118,7 @@ function createRenderer() {
     emptyShape: gl.createVertexArray(),
     bubbleShape: gl.createVertexArray(),
     bubbleBuffer: gl.createBuffer(),
+    plants: createPlantRenderer(),
   };
 
   // Values that never change.
@@ -3317,6 +4273,7 @@ function drawScreen() {
   gl.uniform1f(uniforms.canvasHeight, canvas.height);
   runProgram(screenProgram, null, canvas.width, canvas.height);
 
+  drawPlants();
   const hasOutline = cursor !== null && (!isIdle || drawingPointer !== null) &&
     isInside(Math.floor(cursor.x), Math.floor(cursor.y));
   if (hasOutline) drawOutline();
@@ -3463,6 +4420,244 @@ function drawBubbles({ program, uniforms }, list) {
   gl.disable(gl.BLEND);
 }
 
+// Vines hardly change, so they are kept in a picture that is as sharp as the screen. A part of
+// it is drawn again in each frame, which is often enough for the slow movement of the leaves.
+// Only growing tips, and what burns or withers, are drawn directly in every frame.
+const PLANT_PARTS = 6; // Frames for the whole picture.
+const plantPicture = { texture: null, target: null, width: 0, height: 0, partsLeft: 0 };
+let plantPart = 0;
+
+const MAX_LIVE_NODES = 3000;
+const LIVE_TIP = 3; // Nodes at the tip of a branch.
+const liveNodeData = new Float32Array(MAX_LIVE_NODES * NODE_VALUES);
+let liveNodeCount = 0;
+
+const MAX_SEEDS = 400;
+const SPRITE_VALUES = 11;
+const MAX_SPRITES = MAX_BRANCHES + MAX_FLOWERS + MAX_POLLEN + MAX_SEEDS + MAX_PLANTS;
+const spriteData = new Float32Array(MAX_SPRITES * SPRITE_VALUES);
+let spriteCount = 0;
+
+function createPlantRenderer() {
+  createTexture(UNITS.branches, gl.RG32F, BRANCH_COLUMNS, MAX_BRANCHES / BRANCH_COLUMNS, gl.NEAREST);
+  plantPicture.texture = null; // Created again with the right size.
+  changedPages.fill(1);
+  branchesChanged = true;
+
+  const createPlantProgram = (corners, look) => {
+    const program = createProgram(corners, look);
+    setTextures(program.program, program.uniforms);
+    if (program.uniforms.unit) gl.uniform1f(program.uniforms.unit, UNIT);
+    return program;
+  };
+  // Every instance is a square with its own values from a buffer.
+  const createShape = (program, { buffer, stride }, attributes) => {
+    const shape = gl.createVertexArray();
+    gl.bindVertexArray(shape);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    for (const [name, size, offset] of attributes) {
+      const attribute = gl.getAttribLocation(program.program, name);
+      gl.enableVertexAttribArray(attribute);
+      gl.vertexAttribPointer(attribute, size, gl.FLOAT, false, stride * 4, offset * 4);
+      gl.vertexAttribDivisor(attribute, 1);
+    }
+    return { ...program, shape };
+  };
+  const createBuffer = (data, stride) => {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
+    return { buffer, stride };
+  };
+  const stems = createPlantProgram(STEM_CORNERS, STEMS);
+  const leaves = createPlantProgram(LEAF_CORNERS, LEAVES);
+  const flowers = createPlantProgram(FLOWER_CORNERS, FLOWERS);
+  const createGroup = (nodes, sprites) => {
+    const node = [["end", 3, 3], ["stem", 4, 6], ["ending", 2, 10]];
+    return {
+      nodes: nodes.buffer,
+      sprites: sprites.buffer,
+      stems: createShape(stems, nodes, [["start", 3, 0], ...node]),
+      leaves: createShape(leaves, nodes, [["leaf", 3, 12], ...node]),
+      flowers: createShape(flowers, sprites, [["shape", 4, 0], ["look", 4, 4], ["color", 3, 8]]),
+    };
+  };
+  return {
+    kept: createGroup(createBuffer(nodeData, NODE_VALUES), createBuffer(spriteData, SPRITE_VALUES)),
+    live: createGroup(createBuffer(liveNodeData, NODE_VALUES), createBuffer(spriteData, SPRITE_VALUES)),
+    picture: createPlantProgram(FULL_TARGET, PLANT_PICTURE),
+  };
+}
+
+function addSprite(x, y, radius, angle, kind, open, petals, burnt, [red, green, blue]) {
+  if (spriteCount === MAX_SPRITES) return;
+  const i = spriteCount++ * SPRITE_VALUES;
+  spriteData[i] = x;
+  spriteData[i + 1] = y;
+  spriteData[i + 2] = radius;
+  spriteData[i + 3] = angle;
+  spriteData[i + 4] = kind;
+  spriteData[i + 5] = open;
+  spriteData[i + 6] = petals;
+  spriteData[i + 7] = burnt;
+  spriteData[i + 8] = red / 255;
+  spriteData[i + 9] = green / 255;
+  spriteData[i + 10] = blue / 255;
+}
+
+const SEED_COLOR = [176, 245, 96];
+
+function addFlower(flower) {
+  const open = getOpenness(flower);
+  const pulse = getPulse(flower);
+  const isBurnt = flower.end === BURNING;
+  const size = flower.size * FLOWER_MARGIN * (0.16 + 0.84 * open) * Math.min(flower.age, 1) *
+    (isBurnt ? 1 - (1 - flower.fade) ** 3 : flower.fade) * (0.97 + 0.03 * pulse);
+  addSprite(flower.x, flower.y, size, flower.angle, FLOWER_SHAPE, open, flower.petals,
+    isBurnt ? 1 - flower.fade : 0, flower.color.map((value) => value * pulse));
+}
+
+function collectLiveSprites() {
+  spriteCount = 0;
+  for (const list of seedsOfChunk.values()) {
+    for (const index of list) {
+      addSprite((index % WIDTH) + 0.5, Math.floor(index / WIDTH) + 0.5 - 0.4 * UNIT, 2.6 * UNIT,
+        (index % 7) * 0.2 - 0.6, SEED_SHAPE, 1, 0, 0, SEED_COLOR);
+    }
+  }
+  for (const { x, y, age, branches } of plants) {
+    // The seed shrinks while the plant grows out of it.
+    if (age < 240) addSprite(x, y - 0.4 * UNIT, 2.6 * UNIT * (1 - age / 240), 0, SEED_SHAPE, 1, 0, 0, SEED_COLOR);
+    for (const branch of branches) {
+      if (branch.glow < 0.02) continue;
+      const size = (branch.isTendril ? 1.4 : 2.8) * (0.6 + 0.4 * branch.glow) * UNIT;
+      addSprite(branch.x, branch.y, size, 0, SPOT, branch.glow * 0.75, 0, 0, TIP_COLOR);
+    }
+  }
+  for (const flower of flowers) if (flower.end !== 0) addFlower(flower);
+  for (const { x, y, age, color, phase } of pollen) {
+    const visible = Math.min(age * 6, (1 - age) * 2, 1) * (0.75 + 0.25 * Math.sin(phase * 3));
+    addSprite(x, y, 1.5 * UNIT, 0, SPOT, visible, 0, 0, color);
+  }
+}
+
+function collectLiveNodes() {
+  liveNodeCount = 0;
+  const add = (node) => {
+    if (node === undefined || liveNodeCount === MAX_LIVE_NODES) return;
+    const first = node * NODE_VALUES;
+    liveNodeData.set(nodeData.subarray(first, first + NODE_VALUES), liveNodeCount++ * NODE_VALUES);
+  };
+  for (const { node } of endingNodes) add(node);
+  for (const { branches } of plants) {
+    for (const { nodes, isStill } of branches) {
+      if (!isStill) for (const node of nodes.slice(-LIVE_TIP)) if (nodeState[node] === ALIVE) add(node);
+    }
+  }
+}
+
+function copyToBuffer(buffer, data, first, count) {
+  if (count === 0) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferSubData(gl.ARRAY_BUFFER, first * 4, data, first, count);
+}
+
+// Draws stems, leaves and flowers. "x" and "y" are the place of the grid in the target.
+function drawPlantShapes({ stems, leaves, flowers: sprites }, nodes, isLive, x, y, width, height) {
+  for (const [{ program, uniforms, shape }, count] of [[stems, nodes], [leaves, nodes], [sprites, spriteCount]]) {
+    if (count === 0) continue;
+    gl.useProgram(program);
+    gl.uniform4f(uniforms.view, x, y, view.width, view.height);
+    gl.uniform2f(uniforms.canvasSize, width, height);
+    gl.uniform1i(uniforms.hasPuffs, isLive && puffCount > 0 ? 1 : 0);
+    if (uniforms.isLive) gl.uniform1i(uniforms.isLive, isLive ? 1 : 0);
+    if (uniforms.time) gl.uniform1f(uniforms.time, effectTime);
+    gl.uniform1f(uniforms.pixels, view.scale);
+    gl.bindVertexArray(shape);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+  }
+}
+
+// Brings the next part of the picture up to date, or all of it if its size has changed.
+function updatePlantPicture(group) {
+  const { width, height } = view;
+  let parts = 1;
+  if (plantPicture.texture === null || plantPicture.width !== width || plantPicture.height !== height) {
+    if (plantPicture.texture !== null) {
+      gl.deleteTexture(plantPicture.texture);
+      gl.deleteFramebuffer(plantPicture.target);
+    }
+    plantPicture.texture = createTexture(UNITS.plantPicture, gl.RGBA8, width, height, gl.NEAREST);
+    plantPicture.target = createTarget(plantPicture.texture);
+    plantPicture.width = width;
+    plantPicture.height = height;
+    parts = PLANT_PARTS;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, plantPicture.target);
+  gl.viewport(0, 0, width, height);
+  gl.enable(gl.SCISSOR_TEST);
+  gl.clearColor(0, 0, 0, 0);
+  for (; parts > 0; parts--) {
+    plantPart = (plantPart + 1) % PLANT_PARTS;
+    const bottom = Math.floor((height * plantPart) / PLANT_PARTS);
+    gl.scissor(0, bottom, width, Math.floor((height * (plantPart + 1)) / PLANT_PARTS) - bottom);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    drawPlantShapes(group, nodeCount, false, 0, 0, width, height);
+  }
+  gl.disable(gl.SCISSOR_TEST);
+}
+
+function drawPlants() {
+  const { kept, live, picture } = renderer.plants;
+  collectLiveSprites();
+  if (plants.length > 0 || endingNodes.length > 0) plantPicture.partsLeft = PLANT_PARTS;
+  if (plantPicture.partsLeft === 0 && spriteCount === 0) return;
+
+  gl.enable(gl.BLEND);
+  copyToBuffer(live.sprites, spriteData, 0, spriteCount * SPRITE_VALUES);
+  const liveSprites = spriteCount;
+  if (plantPicture.partsLeft > 0) { // A few more times after the last plant is gone.
+    plantPicture.partsLeft--;
+    for (let page = 0; page < changedPages.length; page++) {
+      if (changedPages[page] === 0) continue;
+      changedPages[page] = 0;
+      const first = page * NODE_PAGE * NODE_VALUES;
+      copyToBuffer(kept.nodes, nodeData, first, Math.min(NODE_PAGE * NODE_VALUES, nodeData.length - first));
+    }
+    if (branchesChanged) {
+      uploadTexture(UNITS.branches, BRANCH_COLUMNS, MAX_BRANCHES / BRANCH_COLUMNS, gl.RG, gl.FLOAT, branchData);
+      branchesChanged = false;
+    }
+    spriteCount = 0;
+    for (const flower of flowers) if (flower.end === 0) addFlower(flower);
+    copyToBuffer(kept.sprites, spriteData, 0, spriteCount * SPRITE_VALUES);
+    updatePlantPicture(kept);
+
+    // Put it on the screen, from the highest plant down.
+    let top = 0;
+    while (top < crowd.length && crowd[top] === 0) top++;
+    const highest = Math.max(Math.floor(top / crowdWidth) * CROWD_SIZE - 12 * UNIT, 0) * view.scale;
+    gl.bindVertexArray(renderer.emptyShape);
+    gl.useProgram(picture.program);
+    gl.uniform1i(picture.uniforms.hasPuffs, puffCount > 0 ? 1 : 0);
+    const bottom = canvas.height - view.y - view.height;
+    gl.uniform2f(picture.uniforms.corner, view.x, bottom);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(view.x, bottom, view.width, Math.ceil(view.height - highest));
+    runProgram(picture, null, canvas.width, canvas.height);
+    gl.disable(gl.SCISSOR_TEST);
+  }
+
+  collectLiveNodes();
+  copyToBuffer(live.nodes, liveNodeData, 0, liveNodeCount * NODE_VALUES);
+  spriteCount = liveSprites;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  drawPlantShapes(live, liveNodeCount, true, view.x, view.y, canvas.width, canvas.height);
+  gl.disable(gl.BLEND);
+  gl.bindVertexArray(renderer.emptyShape);
+}
+
 // --- Drawing ---------------------------------------------------------------
 
 const COLOR_CYCLE = 36; // Seconds of pouring for one trip through a palette.
@@ -3498,6 +4693,8 @@ function sprayLine(id, size, x1, y1, x2, y2, count, colorPhase) {
 // The grain of wood follows the brush: along the beam, no matter how it was drawn. The
 // direction is an average, so small movements of the hand do not change it.
 let strokeIsUpright = false;
+let dropSteps = 0; // How long single things have been falling while the button is held.
+let dropDistance = 0; // The same for moving the brush, in cells.
 let strokeX = 0;
 let strokeY = 0;
 let strokeStart = []; // Cells that were drawn before the direction was clear.
@@ -3507,6 +4704,8 @@ function startStroke() {
   strokeX = 0;
   strokeY = 0;
   strokeStart = [];
+  dropSteps = 0;
+  dropDistance = DROP_SPACING;
 }
 
 function followStroke(dx, dy) {
@@ -3524,6 +4723,19 @@ function followStroke(dx, dy) {
   strokeStart = [];
 }
 
+// Lets single things fall from random places inside the brush.
+const DROP_SPACING = 14 * UNIT;
+
+function dropInto(id, centerX, centerY, count) {
+  for (; count > 0; count--) {
+    const angle = Math.random() * Math.PI * 2;
+    const distance = Math.sqrt(Math.random()) * Math.max(brushSize / 2, 4 * UNIT);
+    const x = Math.floor(centerX + Math.cos(angle) * distance);
+    const y = Math.floor(centerY + Math.sin(angle) * distance);
+    if (canEnter(DENSITY[id], x, y)) setCell(x, y, id);
+  }
+}
+
 // Fills a circle and replaces everything in it.
 function fillCircle(centerX, centerY) {
   const radius = brushSize / 2;
@@ -3537,7 +4749,10 @@ function fillCircle(centerX, centerY) {
       const isMiddle = x === middleX && y === middleY; // Always fill one cell.
       if (!isMiddle && dx * dx + dy * dy > radius * radius) continue;
       // Leave matching cells alone, so they keep their shade.
-      if (isInside(x, y) && cells[y * WIDTH + x] !== selectedMaterial) {
+      if (!isInside(x, y)) continue;
+      const node = stemNode[y * WIDTH + x] - 1;
+      if (node >= 0 && nodeState[node] === ALIVE) cutStem(node); // Nothing grows inside of solids.
+      if (cells[y * WIDTH + x] !== selectedMaterial) {
         setCell(x, y, selectedMaterial, pourPhase);
         if (IS_WOOD[selectedMaterial] !== 0) {
           colorIndex[y * WIDTH + x] = selectedMaterial * COLORS_PER_ROW + (strokeIsUpright ? 1 : 0);
@@ -3547,6 +4762,7 @@ function fillCircle(centerX, centerY) {
     }
   }
   if (selectedMaterial !== EMPTY) return;
+  erasePlants(centerX, centerY, radius);
   for (let i = puffCount - 1; i >= 0; i--) {
     if (Math.hypot(puffX[i] - centerX, puffY[i] - centerY) < radius) removePuff(i);
   }
@@ -3555,8 +4771,15 @@ function fillCircle(centerX, centerY) {
 // Draws along a line, so fast mouse moves leave no gaps.
 function drawLine(x1, y1, x2, y2) {
   const length = Math.hypot(x2 - x1, y2 - y1);
-  const { spray, air } = MATERIALS[selectedMaterial];
+  const { spray, air, drops } = MATERIALS[selectedMaterial];
   followStroke(x2 - x1, y2 - y1);
+  if (drops) {
+    dropDistance -= length;
+    if (dropDistance > 0) return;
+    dropDistance = DROP_SPACING;
+    dropInto(selectedMaterial, x2, y2, 1);
+    return;
+  }
   if (spray) {
     let count = length * brushSize * 0.12 * spray;
     if (air) count /= UNIT_AREA; // The number of puffs does not depend on the grid.
@@ -3576,8 +4799,14 @@ function drawLine(x1, y1, x2, y2) {
 
 // Called once per step while the pointer is down, even if it does not move.
 function pour() {
-  const { spray, air } = MATERIALS[selectedMaterial];
+  const { spray, air, drops } = MATERIALS[selectedMaterial];
   const { x, y } = cursor;
+  if (drops) {
+    if (dropSteps === 0) dropInto(selectedMaterial, x, y, drops);
+    else if (dropSteps % 30 === 0) dropInto(selectedMaterial, x, y, 1);
+    dropSteps++;
+    return;
+  }
   const amount = (brushSize * UNIT * spray) / (air ? UNIT_AREA : 1);
   liquidLeft = amount * 1.5;
   if (spray) sprayLine(selectedMaterial, brushSize, x, y, x, y, amount, pourPhase);
@@ -3805,7 +5034,7 @@ function frame(now) {
   }
 
   // Keep the last image while nothing changes. Settled grains still twinkle.
-  const isActive = awakeNext.includes(1) || newStone.includes(1) || (hasGrains && !paused);
+  const isActive = awakeNext.includes(1) || newStone.includes(1) || ((hasGrains || plants.length > 0) && !paused);
   quietFrames = isActive || drawingPointer !== null ? 0 : quietFrames + 1;
   if (quietFrames < 180) renderGrid(elapsed / STEP_TIME);
   drawScreen();

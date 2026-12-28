@@ -198,6 +198,21 @@ button[hidden] {
   }
 }
 
+@media (max-width: 1340px) {
+  #materials button,
+  .brush + .group button {
+    padding: 0 6px;
+  }
+
+  .palette button {
+    width: 28px;
+  }
+
+  .toolbar {
+    column-gap: 14px;
+  }
+}
+
 @media (max-width: 480px) {
   .toolbar {
     width: 100%;

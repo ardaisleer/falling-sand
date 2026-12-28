@@ -17,6 +17,9 @@ to install or build.
 - **Lava** is a thick, slow, glowing liquid. It sinks in water.
 - **Wood** is solid and burns.
 - **Fire** rises, flickers and dies out quickly without wood.
+- **Seed** falls like sand, a few with each click. In water it sprouts and becomes a glowing
+  vine. The vine drinks the water it touches, climbs along walls and wood, and opens neon
+  flowers. When the water runs out, it waits for more.
 
 Steam, smoke and embers have no button. They appear when materials react:
 
@@ -26,6 +29,10 @@ Steam, smoke and embers have no button. They appear when materials react:
 | Lava or fire touches wood | The wood catches fire. |
 | Wood burns | It glows as embers, gives off flames and a little smoke, spreads the fire to wood nearby and disappears. |
 | Water touches fire or embers | The fire goes out and makes steam. Charred wood stays behind. |
+| Water touches a seed at rest | The seed sprouts. |
+| Water touches a vine | The vine drinks it and grows, until it has reached its full size. |
+| Fire, embers or lava touch a vine | Fire races along the whole plant and leaves glowing embers and thin smoke. |
+| Sand or water falls onto a vine | It slows down and flows around the stems. |
 | Steam cools down | It fades, and sometimes turns back into drops of water. |
 
 ## Controls
@@ -33,7 +40,7 @@ Steam, smoke and embers have no button. They appear when materials react:
 | Control | What it does |
 | --- | --- |
 | Click or touch and drag | Draw with the selected material. Hold still to keep pouring. |
-| Eraser | Remove anything. |
+| Eraser | Remove anything. The part of a vine above a cut withers. |
 | Colored circles | Choose the colors of new sand. |
 | Brush | Set the brush size. |
 | Auto | Let streams of sand pour by themselves. |
@@ -59,6 +66,7 @@ The main properties:
 - `colors`: two `[red, green, blue]` colors to blend.
 - `density`: heavier particles sink through lighter ones. Water is 1, sand is 2.
 - `spray`: how much the brush pours. Leave it out to draw a solid shape.
+- `drops`: use this instead of `spray` for single things, like seeds.
 - `update`: how it moves, `updatePowder` or `updateLiquid`. Leave it out if it never moves.
 
 To make it react with something, add a line to the `REACTIONS` table right below. For
